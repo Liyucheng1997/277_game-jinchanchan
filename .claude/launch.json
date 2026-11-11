@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "jcc", "runtimeExecutable": "node", "runtimeArgs": ["server.cjs"], "port": 8765 }
+  ]
+}
