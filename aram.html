@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#010a13" />
+    <meta name="description" content="金铲铲 · 海克斯大乱斗单机模式：嚎哭深渊单线对战，58 位英雄、38 种海克斯强化，与人机 5v5。" />
+    <title>金铲铲 · 海克斯大乱斗</title>
+    <link rel="stylesheet" href="aram.css?v=1.11" />
+  </head>
+  <body>
+    <section id="select" class="screen">
+      <header class="select-head">
+        <a class="back" href="index.html">← 返回金铲铲</a>
+        <div>
+          <em>HOWLING ABYSS · 单机练习</em>
+          <h1>海克斯大乱斗</h1>
+        </div>
+        <p>非官方粉丝作品 · 简化玩法与本地数值，不连接任何服务器</p>
+      </header>
+      <div class="select-body">
+        <div class="select-left">
+          <nav id="classTabs" class="tabs"></nav>
+          <div id="heroGrid"></div>
+        </div>
+        <aside class="select-right">
+          <div id="heroDetail"></div>
+          <div class="options">
+            <label>对战规模</label>
+            <div id="optSize" class="seg"></div>
+            <label>人机难度</label>
+            <div id="optDiff" class="seg"></div>
+          </div>
+          <div class="select-actions">
+            <button id="btnRandom">随机英雄</button>
+            <button id="btnStart" class="primary">进入嚎哭深渊</button>
+          </div>
+          <details class="howto">
+            <summary>操作说明</summary>
+            <ul>
+              <li><kbd>右键</kbd> 移动 / 攻击；<kbd>A</kbd> + 左键 攻击鼠标附近的敌人；<kbd>S</kbd> 停止</li>
+              <li><kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd><kbd>R</kbd> 朝鼠标方向施放技能；<kbd>D</kbd> 闪现，<kbd>F</kbd> 治疗术</li>
+              <li><kbd>P</kbd> 商店（泉水或阵亡时可购买）；<kbd>Tab</kbd> 计分板；<kbd>Esc</kbd> 暂停</li>
+              <li><kbd>Y</kbd> 锁定 / 解锁镜头；<kbd>空格</kbd> 回到英雄；滚轮缩放</li>
+              <li>3 / 7 / 11 / 15 级各获得一次海克斯强化三选一，可重随两次</li>
+              <li>依次摧毁外塔、内塔、召唤水晶、两座门牙塔和水晶枢纽即可获胜；绿色圣物回复生命</li>
+            </ul>
+          </details>
+        </aside>
+      </div>
+    </section>
+
+    <section id="loading" class="screen" hidden>
+      <div id="loadTeams"></div>
+      <div class="load-bar"><i id="loadBar"></i></div>
+      <p>正在载入英雄模型…</p>
+    </section>
+
+    <main id="game" hidden>
+      <canvas id="view"></canvas>
+      <canvas id="overlay"></canvas>
+      <div class="vignette"></div>
+
+      <header id="topbar">
+        <span class="team blue"><b id="killsBlue">0</b></span>
+        <div class="mid"><span id="clock">00:00</span><div id="structs"></div></div>
+        <span class="team red"><b id="killsRed">0</b></span>
+      </header>
+      <nav id="sysbar">
+        <button id="btnScore" title="计分板 (Tab)">计分板</button>
+        <button id="btnLock" class="on" title="锁定镜头 (Y)">锁定镜头</button>
+        <button id="btnPause" title="暂停 (Esc)">暂停</button>
+      </nav>
+      <div id="feed" aria-live="polite"></div>
+      <div id="announce" hidden></div>
+      <div id="hint" hidden></div>
+      <div id="deathBanner" hidden><strong>你已阵亡</strong><span id="respawnText"></span></div>
+
+      <div id="hud">
+        <div id="augBar"></div>
+        <div class="hud-main">
+          <div id="hudPortrait"></div>
+          <div class="hud-center">
+            <div class="hud-top"><b id="hudName"></b><span id="kda">0 / 0 / 0</span><span id="cs">补刀 0</span></div>
+            <div id="abilities"></div>
+            <div class="bar hp"><i id="shieldFill"></i><i id="hpFill"></i><span id="hpText"></span></div>
+            <div class="bar xp"><i id="xpFill"></i></div>
+          </div>
+          <div class="hud-right">
+            <div id="inventory"></div>
+            <button id="btnShop" title="商店 (P)"><span class="coin">◉</span><b id="gold">0</b><small>商店 P</small></button>
+          </div>
+        </div>
+        <div id="stats"></div>
+      </div>
+      <canvas id="minimap" width="420" height="56"></canvas>
+
+      <div id="shop" hidden><div id="shopBody"></div></div>
+      <div id="score" hidden></div>
+      <div id="augPanel" class="modal" hidden></div>
+      <div id="pause" class="modal" hidden>
+        <div class="pause-card">
+          <h2>战斗已暂停</h2>
+          <p>所有英雄、小兵与冷却时间均已暂停。</p>
+          <button id="btnResume" class="primary">继续游戏</button>
+          <button id="btnRestart">重新开始</button>
+          <button id="btnQuit">更换英雄</button>
+          <a href="index.html">返回金铲铲</a>
+        </div>
+      </div>
+      <div id="end" class="modal" hidden></div>
+    </main>
+    <div id="tip" hidden></div>
+
+    <script src="js/official-data.js?v=1.11"></script>
+    <script src="js/vendor/aram.bundle.js?v=1.11"></script>
+  </body>
+</html>
