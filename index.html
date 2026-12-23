@@ -6,19 +6,22 @@
     <meta name="theme-color" content="#101e25" />
     <meta
       name="description"
-      content="金铲铲本地练习版：时空裂痕、福星、海克斯强化、狂暴模式、星系漫游、异变实验室六种玩法，另有海克斯大乱斗单机模式，独立存档与八人策略对局。"
+      content="金铲铲单机版：真 3D 战场的八人自走棋。弈士号令、命运之门、海克斯强化、奇遇与悬赏，每一局都不一样；另有时空裂痕、福星等六种玩法。"
     />
-    <title>金铲铲 · 时空裂痕 v1.11</title>
-    <link rel="stylesheet" href="style.css?v=1.11" />
-    <link rel="stylesheet" href="theme.css?v=1.11" />
+    <title>金铲铲 · 时空狂想</title>
+    <link rel="icon" type="image/png" href="assets/items/spatula.png" />
+    <link rel="stylesheet" href="style.css?v=2.0" />
+    <link rel="stylesheet" href="theme.css?v=2.0" />
+    <link rel="stylesheet" href="hud.css?v=2.0" />
   </head>
   <body>
+    <canvas id="scene" aria-hidden="true"></canvas>
     <main id="app">
       <header class="topbar">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">♜</span>
           <div>金铲铲<span class="brand-sub">时 空 裂 痕</span></div>
-          <span class="edition">本地练习 · v1.11</span>
+          <span class="edition">本地练习 · v2.0</span>
         </div>
         <div class="stage-track">
           <b id="roundLabel">1-1</b>
@@ -30,8 +33,9 @@
           <button id="btnAi" class="ai-toggle" title="让 TypeSafe Jev 接管对局" aria-pressed="false">AI 接管</button>
           <button id="btnAiConfig" title="配置 TypeSafe Jev API" aria-label="配置 TypeSafe Jev API">⚙</button>
           <button id="btnVersion" class="version-switch" title="切换玩法，分别保存进度">切换玩法</button>
+          <button id="btnHome" title="主菜单" aria-label="主菜单">⌂</button>
           <button id="btnGuide" title="玩法指南" aria-label="玩法指南">?</button
-          ><button id="btnMute" title="切换音效" aria-label="切换音效">♪</button
+          ><button id="btnMute" title="声音与画面设置" aria-label="声音与画面设置">♪</button
           ><button id="btnPause" title="暂停 / 继续">Ⅱ</button
           ><button id="btnSpeed" title="切换战斗速度">1×</button
           ><button id="btnRestart" title="重新开局" aria-label="重新开局">
@@ -41,26 +45,19 @@
       </header>
       <section class="arena-stage" aria-label="战场">
         <div id="arena">
-          <img class="arena-art" src="assets/arena.png" alt="经典浮空竞技场" />
-          <div class="ambient"></div>
-          <div class="portal portal-top"></div>
-          <div class="portal portal-bottom"></div>
           <div id="hexGrid"></div>
-          <div class="center-crest">◈</div>
-          <canvas id="groundFx" width="1250" height="740"></canvas>
+          <canvas id="groundFx" width="1600" height="900"></canvas>
           <div id="unitLayer"></div>
-          <canvas id="effects" width="1250" height="740"></canvas>
-          <div id="mascot"></div>
-          <div id="lootArea"></div>
           <div id="bench"></div>
+          <canvas id="effects" width="1600" height="900"></canvas>
+          <div id="mascot"></div>
+          <div id="foeMascot"></div>
+          <div id="lootArea"></div>
         </div>
         <div id="opponentTag" class="opponent-tag"></div>
         <div id="battleBanner" class="battle-banner"></div>
-        <div id="modeChoice" class="mode-choice" hidden></div>
+        <div id="streakBanner" aria-hidden="true"></div>
         <div id="population" class="population"></div>
-        <div class="arena-caption">
-          <i></i> 经典竞技场 <span>· 时空裂痕</span>
-        </div>
       </section>
       <aside class="left-sidebar">
         <button id="fortunePanel" class="fortune-panel" hidden aria-label="查看福星收菜规则"></button>
@@ -88,6 +85,7 @@
         </div>
         <div id="players"></div>
         <div id="scoutPanel" hidden></div>
+        <div id="questPanel" hidden></div>
         <div class="match-history">
           <span>对局记录</span>
           <div id="history"></div>
@@ -137,8 +135,12 @@
         <span id="modeFooter">时空裂痕 · 单机练习</span> <span>右键查看弈子详情</span
         ><span id="aiStatus" data-kind="off">AI 未开启</span><span id="saveStatus">对局自动保存</span>
       </div>
+      <button id="btnCommand" hidden aria-label="弈士号令"></button>
+      <div id="modeChoice" class="mode-choice" hidden></div>
       <div id="carousel" class="carousel-layer" hidden></div>
+      <div id="roundSplash" hidden></div>
       <div id="endScreen" hidden></div>
+      <section id="home" hidden aria-label="主菜单"></section>
     </main>
     <div id="tooltip" role="tooltip"></div>
     <div id="toastWrap" aria-live="polite"></div>
@@ -159,16 +161,20 @@
         <div id="dialogBody"></div>
       </section>
     </div>
-    <script src="js/official-data.js?v=1.11"></script>
-    <script src="js/data.js?v=1.11"></script>
-    <script src="js/modes.js?v=1.11"></script>
-    <script src="js/combat.js?v=1.11"></script>
-    <script src="js/skillfx.js?v=1.11"></script>
-    <script src="js/ui.js?v=1.11"></script>
-    <script src="js/audio-sources.js?v=1.11"></script>
-    <script src="js/game.js?v=1.11"></script>
-    <script src="js/typesafe-ai.js?v=1.11"></script>
-    <script src="js/vendor/characters3d.bundle.js?v=1.11"></script>
-    <script src="js/garen-demo.js?v=1.11"></script>
+    <script src="js/official-data.js?v=2.0"></script>
+    <script src="js/data.js?v=2.0"></script>
+    <script src="js/modes.js?v=2.0"></script>
+    <script src="js/rhapsody.js?v=2.0"></script>
+    <script src="js/combat.js?v=2.0"></script>
+    <script src="js/skillfx.js?v=2.0"></script>
+    <script src="js/ui.js?v=2.0"></script>
+    <script src="js/hud.js?v=2.0"></script>
+    <script src="js/audio-sources.js?v=2.0"></script>
+    <script src="js/audio.js?v=2.0"></script>
+    <script src="js/profile.js?v=2.0"></script>
+    <script src="js/game.js?v=2.0"></script>
+    <script src="js/typesafe-ai.js?v=2.0"></script>
+    <script src="js/vendor/arena3d.bundle.js?v=2.0"></script>
+    <script src="js/garen-demo.js?v=2.0"></script>
   </body>
 </html>

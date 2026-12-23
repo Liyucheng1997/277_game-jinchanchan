@@ -23,7 +23,7 @@
     };
     async function start(ids,mode='battle') {
       const run=++token; reset(); status.textContent='正在加载模型…';
-      const ok=await Characters3D.ready(ids); if(run!==token)return;
+      const ok=await Arena3D.ready(ids); if(run!==token)return;
       if(mode==='gallery'){
         ids.forEach((id,i)=>{G.board[(i%7)+','+(2+Math.floor(i/7)*2)]=Game.unit(id);});
         G.phase='prep';G.paused=false;UI.render();
@@ -34,7 +34,7 @@
         Game.engine=new CombatEngine(team,enemy);G.phase='combat';G.paused=false;
         UI.render();UI.beginCombat(Game.engine);
       }
-      status.textContent=ok?'原技能特效待还原':'部分模型加载失败，显示头像';
+      status.textContent=ok?'可重播或换一组英雄':'部分模型加载失败，显示头像';
       document.querySelector('#saveStatus').textContent='独立试战 · 不保存';
       document.querySelector('#opponentLabel')?.replaceChildren(document.createTextNode('英雄 3D 展示'));
       return ok;

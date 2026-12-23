@@ -66,7 +66,7 @@ const SkillFX = {
     this.texts.length = 0;
     this.shakeT = 0;
     this.drewLast = true; // force one clearing pass on the next update
-    this.groundCtx?.clearRect(0, 0, 1250, 740);
+    this.groundCtx?.clearRect(0, 0, 1600, 900);
     const arena = document.getElementById("arena");
     if (arena) arena.style.translate = "";
   },
@@ -101,9 +101,9 @@ const SkillFX = {
     const busy = this.effects.length || this.parts.length || this.texts.length;
     if (!busy && !this.drewLast && this.shakeT <= 0) return;
     this.drewLast = busy;
-    if (g !== c) g.clearRect(0, 0, 1250, 740);
+    if (g !== c) g.clearRect(0, 0, 1600, 900);
     g.globalCompositeOperation = "lighter";
-    c.clearRect(0, 0, 1250, 740);
+    c.clearRect(0, 0, 1600, 900);
     // Ground/overlay effects.
     c.globalCompositeOperation = "lighter";
     let w = 0;

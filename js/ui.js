@@ -35,10 +35,12 @@ const UI = {
       $("#app").style.left = (innerWidth - 1600 * scale) / 2 + "px";
       $("#app").style.top = (innerHeight - 900 * scale) / 2 + "px";
     };
+    this.toVirtual = (e) => ({ x: (e.clientX - (innerWidth - 1600 * this.scale) / 2) / this.scale, y: (e.clientY - (innerHeight - 900 * this.scale) / 2) / this.scale });
     fit();
     window.addEventListener("resize", fit);
     this.ctx = $("#effects").getContext("2d");
     $("#arena").addEventListener("click", (e) => {
+      if (this.aiming) return this.releaseOrder(e);
       if (this.suppressClick || this.selected || this.blocking || e.target.closest(".unit,#lootArea,button:not(.hex)")) return;
       this.walkToPointer(e);
     });
@@ -52,7 +54,8 @@ const UI = {
       const pt = Hex.point(p.x, p.y);
       d.style.left = pt.x + "px";
       d.style.top = pt.y + "px";
-      d.style.width = 65 + p.y * 2.1 + "px";
+      d.style.width = pt.s * View.HEX - 2 + "px";
+      d.style.height = pt.s * View.HEX * 0.86 + "px";
       d.setAttribute("aria-label", `棋盘 ${p.x + 1} 列 ${p.y + 1} 行`);
       if (p.y >= 4) {
         d.dataset.drop = JSON.stringify({ type: "board", key: Hex.key(p) });
@@ -63,6 +66,10 @@ const UI = {
     for (let i = 0; i < 9; i++) {
       const d = make("div", "bench-slot");
       d.dataset.slot = i + 1;
+      const w = View.bench(i), at = View.project(w.x, 0, w.z);
+      d.style.left = at.x + "px";
+      d.style.top = at.y + "px";
+      d.style.width = at.s * View.BENCH_STEP - 4 + "px";
       d.dataset.drop = JSON.stringify({ type: "bench", idx: i });
       d.onclick = (e) => {
         if (!e.target.closest(".unit"))
@@ -80,10 +87,12 @@ const UI = {
       }
     };
     $("#btnLock").onclick = () => Game.toggleLock();
-    $("#btnMute").onclick = () => Game.toggleMute();
+    $("#btnMute").onclick = () => this.settingsDialog();
+    $("#btnHome").onclick = () => this.openHome();
+    $("#btnCommand").onclick = () => this.fireOrder();
     $("#btnPause").onclick = () => Game.togglePause();
     $("#btnSpeed").onclick = () => {
-      G.speed = G.speed === 1 ? 2 : 1;
+      G.speed = G.speed >= 3 ? 1 : G.speed + 1;
       this.renderPanels();
     };
     $("#btnGuide").onclick = () => this.guide();
@@ -126,6 +135,7 @@ const UI = {
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         this.closeDialog();
+        this.stopAiming();
         this.selected = null;
         this.cancelDrag();
         this.syncSelection();
@@ -150,6 +160,9 @@ const UI = {
       }
       if (e.repeat || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
       const k = e.key.toLowerCase();
+      if (this.home) return;
+      if (this.choiceKey(k)) return;
+      if (k === "r") this.fireOrder();
       if (k === "d") Game.rollShop();
       if (k === "f") Game.buyXp();
       if (k === "e" && this.selected && this.selected.type !== "item")
@@ -162,8 +175,11 @@ const UI = {
   },
   render() {
     if (!G) return;
+    if (Modes.is("rhapsody") && Game.canManage()) Rhapsody.checkQuest();
+    document.body.dataset.phase = G.phase;
     this.cancelDrag();
     this.hideTip();
+    this.syncArena();
     this.renderPanels();
     this.renderShop();
     this.renderBench();
@@ -175,6 +191,7 @@ const UI = {
     this.renderModeChoice();
     this.renderEnd();
     this.syncSelection();
+    this.syncMusic();
   },
   renderPanels() {
     if (!G) return;
@@ -182,8 +199,6 @@ const UI = {
     document.body.classList.toggle("fortune-mode", fortune);
     document.title = `金铲铲 · ${GameVersions.names[GameVersions.current]}`;
     $(".brand-sub").textContent = GameVersions.names[GameVersions.current];
-    $(".edition").textContent = GameVersions.current === "rift" ? "本地练习 · v1.11" : "本地改编 · v1.11";
-    $(".arena-caption span").textContent = `· ${GameVersions.names[GameVersions.current]}`;
     $("#dialogEyebrow").textContent = GameVersions.names[GameVersions.current];
     $("#modeFooter").textContent = GameVersions.current === "rift" ? "时空裂痕 · 单机练习" : `${GameVersions.names[GameVersions.current]} · 本地改编`;
     document.body.dataset.mode = GameVersions.current;
@@ -193,7 +208,7 @@ const UI = {
     const panel = $("#fortunePanel");
     panel.hidden = !fortune;
     if (fortune) {
-      const n = (G.phase === "combat" ? Game.battleTraitCounts : traitCounts(Object.values(G.board)))?.fortune || 0;
+      const n = (G.phase === "combat" ? Game.battleTraitCounts : Game.traits())?.fortune || 0;
       const f = G.fortune, reward = GameVersions.reward(f.losses, n >= 6);
       panel.innerHTML = `<span class="fortune-heading">福星 · ${n >= 6 ? "六福临门" : n >= 3 ? "鸿运当头" : "等待上阵"} <b>${n} / ${n >= 3 ? 6 : 3}</b></span><strong>${f.losses}<small> 败积累</small><em>胜利收菜</em></strong><span>${n >= 3 ? "下次获胜" : "激活后获胜"}：${reward.gold} 金币${reward.components + reward.completed ? ` + ${reward.components + reward.completed} 件装备` : ""}</span><span class="fortune-foot">已收菜 ${f.cashouts} 次 · 点击查看规则</span>`;
     }
@@ -212,7 +227,7 @@ const UI = {
       (_, i) =>
         `<span class="round-node ${i + 1 === stepOf(G.round) ? "current" : i + 1 < stepOf(G.round) ? "past" : ""}">${(stageOf(G.round) === 1 && i === 0) || (stageOf(G.round) > 1 && i === 3) ? "◈" : stageOf(G.round) === 1 || i === 6 ? "♟" : "⚔"}</span>`,
     ).join("");
-    $("#goldText").textContent = G.gold;
+    this.bumpGold(G.gold);
     $("#levelText").textContent = "等级 " + G.level;
     $("#xpText").textContent =
       G.level === 9 ? "MAX" : `${G.xp} / ${XP_REQ[G.level]}`;
@@ -240,7 +255,7 @@ const UI = {
       .join("");
     $("#btnLock").textContent = G.locked ? "◆ 已锁定" : "◇ 锁定";
     $("#btnLock").classList.toggle("on", G.locked);
-    $("#btnMute").textContent = G.muted ? "♩" : "♪";
+    $("#btnMute").textContent = "♪";
     $("#btnMute").style.opacity = G.muted ? ".4" : "1";
     $("#btnPause").textContent = G.paused ? "▶" : "Ⅱ";
     $("#btnPause").title = G.paused ? "继续计时" : "暂停";
@@ -258,17 +273,20 @@ const UI = {
           : "<span>准备就绪</span><small>SPACE</small>";
     $("#population").innerHTML =
       `${Object.keys(G.board).length}<span> / ${Game.capacity()}</span>`;
+    $("#population").classList.toggle("full", Object.keys(G.board).length >= Game.capacity());
     $("#benchCount").textContent = G.bench.filter(Boolean).length + " / 9";
     $("#opponentTag").innerHTML =
       G.phase === "carousel"
         ? "◈ 共享选秀 · 选择携带装备的英雄"
         : roundType(G.round) === "pve"
-          ? `<i></i>野怪回合 · ${creepWave(G.round)[0] ? CREEPS[creepWave(G.round)[0].creepId].name : ""}`
+          ? `<i></i>野怪回合 · ${CREEPS[Modes.wave(G.round)[0]?.creepId]?.name || ""}`
           : `<i></i>${esc(G.bots.find((b) => b.id === G.opponent)?.name || "等待对手")} <span style="color:#749081">· 对手棋盘</span>`;
     $("#saveStatus").textContent = G.paused ? "对局已暂停" : "对局自动保存";
     this.updateTimer();
     this.renderPlayers();
     this.renderTraits();
+    this.renderQuest();
+    this.renderOrder();
     $("#history").innerHTML = G.history
       .map(
         (h) =>
@@ -293,30 +311,6 @@ const UI = {
     const timer = $("#timer");
     timer.textContent = text;
     timer.classList.toggle("urgent", urgent);
-  },
-  renderPlayers() {
-    const arr = [
-      { name: "你", id: -1, hp: G.hp, level: G.level },
-      ...G.bots,
-    ].sort((a, b) => b.hp - a.hp);
-    $("#aliveCount").textContent = arr.filter((p) => p.hp > 0).length + " / 8";
-    $("#players").innerHTML = "";
-    arr.forEach((p, i) => {
-      const d = make(
-        "button",
-        "player-row" +
-          (p.id === -1 ? " me" : "") +
-          (p.id === G.opponent ? " target" : "") +
-          (p.hp <= 0 ? " eliminated" : ""),
-      );
-      d.innerHTML = `<span class="player-position">${i + 1}</span><img class="avatar" src="${OFFICIAL.mascots[(p.id + 1) % OFFICIAL.mascots.length]}" alt=""><div class="player-details"><div class="player-name">${esc(p.name)}</div><div class="player-sub">${p.id === -1 ? "你的棋盘" : p.id === G.opponent ? "本回合对手" : "电脑弈士"} · ${p.level}级</div></div><b class="player-hp">${p.hp}</b><i class="health-line" style="width:${Math.min(100, (p.hp / (G.maxHp || 100)) * 100)}%"></i>`;
-      d.onclick = () => {
-        this.scout = this.scout === p.id ? null : p.id;
-        this.renderScout();
-      };
-      $("#players").append(d);
-    });
-    this.renderScout();
   },
   renderScout() {
     const panel = $("#scoutPanel");
@@ -348,10 +342,11 @@ const UI = {
       return;
     }
     traits.innerHTML = "";
-    const cnt = traitCounts(Object.values(G.board)),
+    const cnt = Game.traits(),
       entries = Object.entries(cnt).sort(
         (a, b) => !!tierOf(b[0], b[1]) - !!tierOf(a[0], a[1]) || b[1] - a[1],
       );
+    const before = this.traitTiers || {}, tiers = (this.traitTiers = {});
     if (!entries.length) {
       traits.innerHTML =
         '<div class="empty-traits"><strong>◈</strong>将英雄放入棋盘<br>激活阵容羁绊</div>';
@@ -363,9 +358,14 @@ const UI = {
         next = t.thresholds.find((x) => x > n) || t.thresholds.at(-1);
       const d = make(
         "div",
-        "trait-row" + (tier ? " active" : ""),
+        "trait-row" + (tier ? ` active t${tier === t.thresholds.length && tier > 1 ? Math.max(3, tier) : tier}` : ""),
         `<span class="trait-icon"><img src="${t.icon}" alt=""></span><span class="trait-name">${t.name}</span><span class="trait-count">${n}<span> / ${next}</span></span>`,
       );
+      tiers[id] = tier;
+      if (tier > (before[id] || 0) && this.traitTiersOf === G) {
+        d.classList.add("up");
+        AudioFX.play("streak", { vol: 0.45, rate: 1 + tier * 0.12 });
+      }
       const content = () =>
           `<div class="tip-title"><img src="${t.icon}"><div>${t.name}<small>${n} 名不同英雄 · ${t.thresholds.join(" / ")}</small></div></div><p>${esc(t.desc)}</p>${t.effects.map((text, i) => `<p style="color:${i < tier ? "#e2ce8d" : "#829a8a"}">${esc(text)}</p>`).join("")}${this.traitHeroes(id)}`;
       this.tip(d, content);
@@ -375,6 +375,7 @@ const UI = {
       d.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); d.click(); } };
       traits.append(d);
     }
+    this.traitTiersOf = G;
   },
   traitHeroes(id) {
     const board = new Set(Object.values(G.board).map(u => u.heroId));
@@ -402,7 +403,8 @@ const UI = {
       : '<div class="empty-traits"><strong>⚔</strong>战斗后显示伤害统计</div>';
   },
   renderShop() {
-    const shop = $("#shop");
+    const shop = $("#shop"), dealt = this.dealtShop === Game.shopSerial;
+    this.dealtShop = Game.shopSerial;
     shop.innerHTML = "";
     for (const [i, id] of G.shop.entries()) {
       if (!id) {
@@ -418,14 +420,16 @@ const UI = {
         continue;
       }
       const h = HEROES[id], hint = Game.upgradeHint(id), owned = hint.owned;
-      const chosen = G.chosenOffer === i, price = h.cost * (chosen ? 3 : 1);
-      const d = make("button", "shop-card" + (chosen ? " chosen-card" : "") + (G.gold < price ? " poor" : "") + (hint.star ? " can-upgrade" : owned ? " is-owned" : ""));
+      const chosen = G.chosenOffer === i, price = Game.offerPrice(i), lucky = G.luckyOffer === i;
+      const d = make("button", "shop-card" + (chosen ? " chosen-card" : "") + (G.gold < price ? " poor" : "") + (lucky ? " lucky" : "") + (hint.star ? " can-upgrade" : owned ? " is-owned" : ""));
+      d.style.setProperty("--i", i);
+      if (dealt) d.style.animation = "none";
       d.style.setProperty("--cost", COST_COLORS[h.cost]);
       d.setAttribute("aria-label", `购买 ${h.name} ${h.cost}金币`);
       d.disabled = !Game.canManage();
       d.innerHTML = `<img class="shop-art" src="${h.splash}" draggable="false" alt="${h.name}"><div class="shop-traits">${h.traits.map((t) => `<span><img src="${TRAITS[t].icon}">${TRAITS[t].name}</span>`).join("")}</div><div class="shop-name">${h.name}</div><div class="shop-cost">◉ ${h.cost}</div>${owned ? `<span class="shop-owned">已拥有 ${owned}</span>` : ""}`;
       d.onclick = () => Game.buy(i);
-      d.querySelector('.shop-cost').textContent = `◉ ${price}`;
+      d.querySelector('.shop-cost').textContent = lucky ? "幸运 · 免费" : `◉ ${price}`;
       if (chosen) d.append(make("span", "upgrade-badge", "福星天选 · ★★"));
       else if (hint.star || hint.shopMerge) d.append(make("span", "upgrade-badge", hint.star ? `买入升 ${hint.star} 星` : "同店凑齐可升星"));
       d.setAttribute("aria-label", `购买 ${h.name} ${price}金币${chosen ? "，福星天选二星" : hint.star ? `，买入升${hint.star}星` : owned ? `，已拥有${owned}张` : ""}`);
@@ -436,13 +440,14 @@ const UI = {
   renderBench() {
     [...$("#bench").children].forEach((s, i) => {
       const u = G.bench[i];
-      const d = u ? this.unitEl(u, { type: "bench", idx: i }) : null;
+      const d = u ? this.unitEl(u, { type: "bench", idx: i }, 0, { kind: "bench", i }) : null;
       if (d) { d.style.left = ''; d.style.top = ''; d.style.zIndex = ''; }
       for (const child of [...s.children]) if (child !== d) child.remove();
       if (d && d.parentNode !== s) s.append(d);
     });
   },
-  unitEl(u, loc = null, side = 0) {
+  // `slot` tells the 3D arena where the piece stands.
+  unitEl(u, loc = null, side = 0, slot = { kind: "combat" }) {
     const h = u.heroId ? HEROES[u.heroId] : CREEPS[u.creepId];
     const signature = `${u.heroId || u.creepId}:${u.star || 1}:${side}`;
     const cached = this.unitNodes.get(u);
@@ -454,10 +459,11 @@ const UI = {
     if (!reuse) {
       cached?.node.remove();
       this.unitNodes.set(u, { signature, node: d });
+      if (["dragon", "herald"].includes(u.creepId)) d.classList.add("boss");
       d.style.setProperty("--cost", COST_COLORS[h.cost || 0]);
       d.dataset.uid = u.uid || u.fid || "";
       d.setAttribute("aria-label", h.name);
-    d.innerHTML = `<div class="unit-base"></div>${u.heroId ? `<img class="unit-portrait" src="${h.portrait}" draggable="false" alt="${h.name}">` : this.monsterArt(u.creepId)}<div class="unit-stars">${u.heroId ? "★".repeat(u.star || 1) : ""}</div><div class="unit-bars"><div class="unit-health"></div><div class="unit-mana"></div></div><div class="unit-name">${h.name}</div><div class="unit-equips">${(u.items || []).map(itemImage).join("")}</div>`;
+    d.innerHTML = `<div class="unit-base"></div>${u.heroId ? `<img class="unit-portrait" src="${h.portrait}" draggable="false" alt="${h.name}">` : this.monsterArt(u.creepId)}<div class="unit-stars">${u.heroId ? "★".repeat(u.star || 1) : ""}</div><div class="unit-bars"><div class="unit-health"></div><div class="unit-shield"></div><div class="unit-mana"></div></div><div class="unit-name">${h.name}</div><div class="unit-equips">${(u.items || []).map(itemImage).join("")}</div>`;
     }
     const equipment = (u.items || []).join(',');
     if (d.dataset.equipment !== equipment) {
@@ -507,7 +513,8 @@ const UI = {
       };
       this.tip(d, () => this.equipPreviewTip(this.selected, loc) || this.heroTip(h, u.star, u.items, u));
     } else if (u.heroId) this.tip(d, () => this.heroTip(h, u.star, u.items, u));
-    window.Characters3D?.attach(d, u, side);
+    d.seat = slot;
+    window.Arena3D?.attach(d, u, side);
     return d;
   },
   monsterArt(id) {
@@ -524,12 +531,13 @@ const UI = {
     const keep = new Set();
     this.fx = [];
     SkillFX.reset();
-    this.ctx.clearRect(0, 0, 1250, 740);
+    window.Arena3D?.reset?.();
+    this.ctx.clearRect(0, 0, 1600, 900);
     $("#app").classList.remove("combat-active");
     for (const [key, u] of Object.entries(G.board)) {
       const [x, y] = key.split(",").map(Number),
         p = Hex.point(x, y),
-        d = this.unitEl(u, { type: "board", key });
+        d = this.unitEl(u, { type: "board", key }, 0, { kind: "board", x, y });
       d.style.left = p.x + "px";
       d.style.top = p.y + "px";
       d.style.zIndex = 5 + y;
@@ -546,7 +554,7 @@ const UI = {
       const preview = this.previewEngine;
       for (const u of preview.units) {
         const p = Hex.point(u.x, u.y),
-          d = this.unitEl(u, null, 1);
+          d = this.unitEl(u, null, 1, { kind: "board", x: u.x, y: u.y });
         d.classList.add("preview");
         d.style.left = p.x + "px";
         d.style.top = p.y + "px";
@@ -558,32 +566,6 @@ const UI = {
     for (const child of [...layer.children]) if (!keep.has(child)) child.remove();
     this.renderMascot();
     this.renderLoot();
-  },
-  walkToPointer(e) {
-    const rect = $("#arena").getBoundingClientRect();
-    Game.moveMascot((e.clientX - rect.left) / this.scale, (e.clientY - rect.top) / this.scale);
-  },
-  renderMascot() {
-    const node = $("#mascot"), m = G.mascot || { x: 202, y: 497 };
-    if (!node.firstChild) node.innerHTML = `<img src="${OFFICIAL.mascots[0]}" alt="小小英雄"><span class="mascot-name"></span>`;
-    // Runs every frame while idle; skip identical style writes.
-    const key = `${G.hp}|${Math.round(m.x)}|${Math.round(m.y)}|${!!m.target}`;
-    if (node.renderKey === key && node.firstChild) return;
-    node.renderKey = key;
-    node.querySelector(".mascot-name").textContent = `你 · ${G.hp}`;
-    node.style.left = m.x - 34 + "px";
-    node.style.top = m.y - 68 + "px";
-    node.classList.toggle("walking", !!m.target);
-  },
-  renderLoot() {
-    $("#lootArea").innerHTML = G.loot
-      ? G.loot.fortuneBags
-        ? `<button class="loot-orb fortune-orb" id="collectOrb" aria-label="领取福星福袋">福</button><span class="loot-label">福星收菜 ×${G.loot.fortuneBags} · ${G.loot.gold} 金币 · 点击领取</span>`
-        : G.loot.pirateChests
-        ? `<button class="loot-orb" id="collectOrb" aria-label="走过去开启豪侠宝箱">▣</button><span class="loot-label">豪侠宝箱 ×${G.loot.pirateChests} · 点击前往开启</span>`
-        : '<button class="loot-orb" id="collectOrb" aria-label="走过去拾取金币和装备">✦</button><span class="loot-label">点击前往 · 靠近拾取金币和装备</span>'
-      : "";
-    if (G.loot) $("#collectOrb").onclick = () => Game.moveMascot(871, 449);
   },
   renderItems() {
     const bar = $("#itemBar");
@@ -680,6 +662,7 @@ const UI = {
       this.hideTip();
       $("#app").classList.add("dragging");
       d.node.classList.add("drag-origin");
+      AudioFX.play("pickup");
       const u = Game.get(d.src),
         img =
           d.src.type === "item"
@@ -694,7 +677,10 @@ const UI = {
         $(".shop-dock").classList.add("selling");
         $(".shop-dock").dataset.drop = JSON.stringify({ type: "sell" });
       }
-      d.ghost = make("div", "pointer-ghost", img ? `<img src="${img}">` : "");
+      // A 3D piece is carried itself; only items and 2D tokens need a ghost.
+      d.lifted = d.src.type !== "item" && window.Arena3D?.actors.get(d.node)?.ready;
+      if (d.lifted) d.node.style.pointerEvents = "none";
+      d.ghost = make("div", "pointer-ghost", img && !d.lifted ? `<img src="${img}">` : "");
       document.body.append(d.ghost);
     }
     if (d.active) {
@@ -706,6 +692,12 @@ const UI = {
         .forEach((x) => x.classList.remove("drop"));
       const target = this.dropTarget(e, d.src);
       target?.classList.add("drop");
+      if (window.Arena3D?.ready3d) {
+        const p = this.toVirtual(e), dst = target && JSON.parse(target.dataset.drop);
+        if (d.lifted) Arena3D.drag(d.node, p.x, p.y);
+        const cell = dst?.type === "board" ? dst.key : dst?.type === "bench" ? "bench" + dst.idx : null;
+        if (cell !== d.cell) { d.cell = cell; Arena3D.hover(cell); if (cell) AudioFX.play("hover"); }
+      }
       const preview = target && this.equipPreviewTip(d.src, JSON.parse(target.dataset.drop));
       if (preview) this.showTip(e, preview);
       else this.hideTip();
@@ -737,55 +729,15 @@ const UI = {
     $("#shopSellZone").innerHTML = "";
     if (this.drag) {
       this.drag.node.classList.remove("drag-origin");
+      this.drag.node.style.pointerEvents = "";
       this.drag.ghost?.remove();
+      window.Arena3D?.drop?.(this.drag.node);
       this.drag = null;
     }
     $("#app")?.classList.remove("dragging");
     document
       .querySelectorAll(".drop")
       .forEach((x) => x.classList.remove("drop"));
-  },
-  renderCarousel() {
-    const panel = $("#carousel");
-    panel.hidden = G.phase !== "carousel";
-    if (panel.hidden) return;
-    panel.innerHTML = `<div class="carousel-heading"><span class="eyebrow">THE CONVERGENCE</span><h1>共享选秀</h1><p>${G.round === 0 ? "从一位英雄开始，组建属于你的阵容" : "血量较低的弈士优先选取 · 灰色英雄已被带走"}</p></div><div class="carousel-ring"></div><div class="carousel-center">选择你的弈子</div><div class="carousel-footer">点击英雄带回棋盘 · 英雄携带的装备会一同获得</div>`;
-    G.carousel.forEach((c, i) => {
-      const h = HEROES[c.heroId],
-        angle = (i / G.carousel.length) * Math.PI * 2 - Math.PI / 2;
-      const d = make("button", "carousel-card" + (c.taken ? " taken" : ""));
-      d.style.setProperty("--cost", COST_COLORS[h.cost]);
-      d.style.left = 570 + Math.cos(angle) * 365 + "px";
-      d.style.top = 310 + Math.sin(angle) * 145 + "px";
-      d.disabled = c.taken;
-      d.innerHTML = `<img class="carousel-portrait" src="${h.portrait}" alt="${h.name}"><img class="carousel-item" src="${ITEMS[c.item].icon}" alt="${ITEMS[c.item].name}"><strong>${h.name}</strong><small>${c.taken ? esc(c.owner) : ITEMS[c.item].name}</small>`;
-      d.onclick = () => Game.chooseCarousel(i);
-      this.tip(d, () => this.heroTip(h, 1, [c.item]));
-      panel.append(d);
-    });
-  },
-  // Hextech augment / Anomaly selection overlay (non-blocking: timer keeps running).
-  renderModeChoice() {
-    const panel = $("#modeChoice"), c = G.choice;
-    panel.hidden = !c || !["prep", "combat"].includes(G.phase);
-    if (panel.hidden) return;
-    if (c.kind === "augment") {
-      panel.innerHTML = `<div class="choice-title"><span class="eyebrow">HEXTECH AUGMENT</span><h2>选择${AUGMENT_TIERS[c.tier]}海克斯强化</h2></div><div class="choice-cards">${c.options.map((id, i) => `<button class="choice-card t${c.tier}" data-pick="${i}"><i class="hex-gem"></i><b>${AUGMENTS[id].name}</b><span>${esc(AUGMENTS[id].desc)}</span></button>`).join("")}</div><div class="choice-foot"><button id="choiceReroll" ${c.rerolls > 0 ? "" : "disabled"}>↻ 重随强化（剩余 ${c.rerolls}）</button><span>备战结束前未选择将自动选第一项</span></div>`;
-      panel.querySelectorAll("[data-pick]").forEach((b) => (b.onclick = () => Modes.pickAugment(Number(b.dataset.pick))));
-      $("#choiceReroll").onclick = () => Modes.rerollAugments();
-      return;
-    }
-    const targets = Modes.anomalyTargets();
-    panel.innerHTML = `<div class="choice-title"><span class="eyebrow">ANOMALY LAB</span><h2>${c.pick === null ? "选择一种异变" : `为「${ANOMALIES[c.options[c.pick]].name}」选择英雄`}</h2></div><div class="choice-cards">${c.options.map((id, i) => `<button class="choice-card t3 ${c.pick === i ? "picked" : ""}" data-anomaly="${i}"><i class="hex-gem"></i><b>${ANOMALIES[id].name}</b><span>${esc(ANOMALIES[id].desc)}</span></button>`).join("")}</div>${c.pick === null ? "" : `<div class="choice-targets">${targets.map((r) => `<button data-target="${r.unit.uid}" title="${HEROES[r.unit.heroId].name}"><img src="${HEROES[r.unit.heroId].portrait}" alt=""><span>${HEROES[r.unit.heroId].name} ${"★".repeat(r.unit.star)}</span></button>`).join("") || "<span>没有可注入的英雄</span>"}</div>`}<div class="choice-foot"><span>异变永久绑定该英雄（升星保留，出售消失）。未选择将自动注入最强上阵英雄。</span></div>`;
-    panel.querySelectorAll("[data-anomaly]").forEach((b) => (b.onclick = () => Modes.chooseAnomaly(Number(b.dataset.anomaly))));
-    panel.querySelectorAll("[data-target]").forEach((b) => (b.onclick = () => Modes.applyAnomaly(c.pick, Number(b.dataset.target))));
-  },
-  renderEnd() {
-    const panel = $("#endScreen");
-    panel.hidden = G.phase !== "over";
-    if (panel.hidden) return;
-    panel.innerHTML = `<div class="end-content"><span class="eyebrow">对局结束</span><div class="rank-number">#${G.rank}</div><h1>${G.rank === 1 ? "大吉大利，今晚吃鸡" : "下一局，再战"}</h1><p>本局抵达 ${roundName(G.round)} · ${G.history.filter((h) => h.win).length} 场近期胜利</p><button class="primary" id="again">再来一局</button></div>`;
-    $("#again").onclick = () => Game.newGame();
   },
   heroStats(def, unit = null) {
     if (unit?.fid && unit.maxHp !== undefined) return unit;
@@ -844,11 +796,19 @@ const UI = {
     node.tipContent = html;
     if (node.tipBound) return;
     node.tipBound = true;
-    node.addEventListener("mouseenter", (e) => {
+    const e0 = { clientX: 0, clientY: 0 };
+    node.addEventListener("mouseenter", (m) => {
+      e0.clientX = m.clientX; e0.clientY = m.clientY;
       if (this.drag?.active) return;
-      this.showTip(e, node.tipContent(), node);
+      // Pieces wait a moment so sweeping across a battle never hides it.
+      const piece = node.classList.contains("unit") || node.classList.contains("hex");
+      clearTimeout(this.tipTimer);
+      this.tipTimer = setTimeout(() => {
+        const html = node.isConnected && !this.drag?.active && node.tipContent();
+        if (html) this.showTip(e0, html, node);
+      }, piece ? (G.phase === "combat" ? 650 : 260) : 60);
     });
-    node.addEventListener("mousemove", (e) => this.moveTip(e));
+    node.addEventListener("mousemove", (m) => { e0.clientX = m.clientX; e0.clientY = m.clientY; this.moveTip(m); });
     node.addEventListener("mouseleave", () => this.hideTip());
     node.addEventListener("pointerdown", () => this.hideTip());
   },
@@ -886,6 +846,7 @@ const UI = {
   },
   hideTip() {
     this.tipAnchor = null;
+    clearTimeout(this.tipTimer);
     $("#tooltip").style.display = "none";
   },
   toast(text) {
@@ -917,17 +878,8 @@ const UI = {
   guide() {
     this.dialog(
       "玩法指南",
-      `<div class="guide-grid"><article><h3>01 · 招募与站位</h3><p>商店招募英雄，拖到棋盘下半区上阵。也可以先点英雄，再点目标格。前排承伤、后排输出；上阵人数由等级决定。三个相同星级英雄自动合成更高星级。</p></article><article><h3>02 · 经营经济</h3><p>刷新商店消耗 2 金币，购买 4 经验消耗 4 金币。每存 10 金币获得 1 利息，上限 5。八名弈士共享有限卡池，出售返还英雄和装备。战斗中也可买牌、刷牌、买经验和整理备战席；升星下场生效。</p></article><article><h3>03 · 装备与羁绊</h3><p>将装备拖给英雄穿戴，每名英雄最多三件。两件小装备自动合成大装备，也可以在装备区点击两个小件合成。拖动悬停可预览成装和效果，松手合成，Esc 取消。相同英雄只计一次羁绊，纹章可增加羁绊。</p></article><article><h3>04 · 对局与选秀</h3><p>35 秒备战结束后自动开战，也可提前准备就绪。选秀中低血量弈士先选。野怪掉落法球，点击让小精灵前往，靠近自动拾取金币和装备；也可点击空地或右键地面移动。生命归零被淘汰，最后的幸存者获胜。</p></article></div><div class="guide-note"><b>玩法：</b>右上角「切换玩法」可选时空裂痕、福星、海克斯强化、狂暴模式、星系漫游、异变实验室，各自独立存档；左侧玩法面板可查看当前玩法规则。<br><b>快捷键：</b> D 刷新商店 · F 购买经验 · E 出售选中英雄 · 空格开战 · Esc 关闭面板<br>这是本地练习版，对手为电脑。英雄、羁绊、配方及图标来自<a href="https://jcc.qq.com/#/hero" target="_blank" rel="noreferrer">金铲铲官网</a>的时空裂痕数据快照。当前采用平面棋盘和肖像棋子，野怪数值、部分技能时序与装备细节为本地模拟；未包含原作三维模型、骨骼动画和联网服务。</div>`,
+      `<div class="guide-grid"><article><h3>01 · 招募与站位</h3><p>商店招募英雄，拖到棋盘下半区上阵。也可以先点英雄，再点目标格。前排承伤、后排输出；上阵人数由等级决定。三个相同星级英雄自动合成更高星级。</p></article><article><h3>02 · 经营经济</h3><p>刷新商店消耗 2 金币，购买 4 经验消耗 4 金币。每存 10 金币获得 1 利息，上限 5。八名弈士共享有限卡池，出售返还英雄和装备。战斗中也可买牌、刷牌、买经验和整理备战席；升星下场生效。</p></article><article><h3>03 · 装备与羁绊</h3><p>将装备拖给英雄穿戴，每名英雄最多三件。两件小装备自动合成大装备，也可以在装备区点击两个小件合成。拖动悬停可预览成装和效果，松手合成，Esc 取消。相同英雄只计一次羁绊，纹章可增加羁绊。</p></article><article><h3>04 · 对局与选秀</h3><p>35 秒备战结束后自动开战，也可提前准备就绪。选秀中低血量弈士先选。野怪掉落法球，点击让小精灵前往，靠近自动拾取金币和装备；也可点击空地或右键地面移动。生命归零被淘汰，最后的幸存者获胜。</p></article></div><div class="guide-note"><b>玩法：</b>默认是主玩法「时空狂想」：左下角的弈士号令每场战斗可用一次（R 键），命运之门、地脉、强化、奇遇与悬赏让每局都不同。右上角「切换玩法」还有时空裂痕、福星等六种玩法，各自独立存档；左侧玩法面板可查看当前规则。<br><b>快捷键：</b> D 刷新商店 · F 购买经验 · E 出售选中英雄 · 空格开战 · R 弈士号令 · 1–4 选择强化 · Esc 关闭面板<br>这是本地练习版，对手为电脑。英雄、羁绊、配方及图标来自<a href="https://jcc.qq.com/#/hero" target="_blank" rel="noreferrer">金铲铲官网</a>的时空裂痕数据快照。野怪数值、部分技能时序与装备细节为本地模拟；小小英雄、野怪、场景、音乐和音效均为原创程序生成，不含原作语音与联网服务。</div>`,
     );
-  },
-  versions() {
-    const extra = Object.entries(MODE_INFO).map(([id, m]) => `<button class="version-card mode-card ${id}-card" data-version="${id}"><span class="version-kicker">${m.kicker}</span><strong>${m.name}</strong><em class="mode-tagline">${m.tagline}</em><p>${m.desc}</p><span class="version-features">${m.features}</span><b>${GameVersions.current === id ? '当前玩法 · 返回对局' : `进入${m.name} →`}</b></button>`).join("");
-    this.dialog("选择你的玩法", `<p class="version-intro">六种自走棋玩法，六份独立进度；另有独立的海克斯大乱斗单机模式。切换会自动保存当前对局；战斗中的对局恢复到本回合备战。</p><div class="version-grid six"><button class="version-card rift-card" data-version="rift"><span class="version-kicker">CLASSIC · 经典</span><strong>时空裂痕</strong><em class="mode-tagline">原汁原味的八人对局</em><p>熟悉的八人对局，58 位英雄。经营阵容，争夺最后的胜利。</p><span class="version-features">经典羁绊 · 豪侠宝箱 · 原有进度</span><b>${GameVersions.current === 'rift' ? '当前玩法 · 返回对局' : '进入时空裂痕 →'}</b></button><button class="version-card fortune-card" data-version="fortune"><span class="version-kicker">FORTUNE · 福星</span><strong>福星临门</strong><em class="mode-tagline">连败攒福，一波收菜</em><p>攒一场连败，等一次逆转。集齐福星与天选，赢下战斗大收菜。</p><span class="version-features">3 / 6 福星 · 二星天选 · 独立存档</span><b>${GameVersions.current === 'fortune' ? '当前玩法 · 返回对局' : '进入福星版本 →'}</b></button>${extra}<a class="version-card mode-card aram-card" href="aram.html"><span class="version-kicker">ARAM · 嚎哭深渊</span><strong>海克斯大乱斗</strong><em class="mode-tagline">亲自上场的 5v5 单线乱斗</em><p>不再是下棋：右键走位、QWER 放技能，操控 58 位英雄之一在冰桥上与人机对战。3 / 7 / 11 / 15 级各选一个海克斯强化，推掉水晶枢纽获胜。</p><span class="version-features">58 位英雄 · 38 种强化 · 3D 战场 · 独立页面</span><b>进入海克斯大乱斗 →</b></a></div><p class="version-note">新玩法参考云顶之翼历代经典机制（海克斯强化、狂暴模式、银河星系、异变）进行本地改编，数值为本地设计，并非官方复刻。</p>`, () => {
-      document.querySelectorAll('[data-version]').forEach(button => button.onclick = () => {
-        if (button.dataset.version === GameVersions.current) this.closeDialog();
-        else Game.switchVersion(button.dataset.version);
-      });
-    });
   },
   fortuneGuide() {
     this.dialog("福星 · 收菜手册", `<div class="fortune-rules"><h3>先凑三福，再等逆转</h3><p>塔姆（1费）、安妮（2费）、卡特琳娜（3费）、金克丝（3费）、瑟庄妮（4费）。相同英雄只计一次，福星天选额外 +1，五名英雄配天选即可六福。</p><h3>天选从商店招募</h3><p>未持有天选时，每次刷新有 40% 概率尝试将一张福星牌变为天选（需要卡池还有两张）。直接二星，花费三张一星的价格，占用三张卡池；出售后可再次遇到，升三星保留天选。</p><h3>连败积累，获胜收菜</h3><p>${TRAITS.fortune.effects.join('</p><p>')}</p><p>${TRAITS.fortune.desc}</p><p>平局按失败积累。胜利后积累清零；奖励进入福袋，点击领取后才计入金币与利息。奖励数值与技能为本地改编。</p></div>`);
@@ -1021,30 +973,12 @@ const UI = {
     const i = ITEMS[id];
     return `${itemImage(id)}<div><h3>${i.name}</h3><p>${esc(i.basic)}<br>${esc(i.desc)}</p></div>`;
   },
-  beginCombat(engine) {
-    this.cancelDrag();
-    $("#app").classList.add("combat-active");
-    $("#unitLayer").innerHTML = "";
-    this.combatEls.clear();
-    this.fx = [];
-    SkillFX.reset();
-    this.renderLoot();
-    this.renderBench();
-    this.renderShop();
-    this.renderItems();
-    this.syncSelection();
-    for (const u of engine.units) this.addCombatUnit(u);
-    const banner = $("#battleBanner");
-    banner.textContent = "战斗开始";
-    banner.classList.remove("show");
-    void banner.offsetWidth;
-    banner.classList.add("show");
-  },
   addCombatUnit(u) {
     const d = this.unitEl(u, null, u.side),
       p = Hex.point(u.x, u.y);
     d.style.left = p.x + "px";
     d.style.top = p.y + "px";
+    d.style.zIndex = Math.round(p.y);
     $("#unitLayer").append(d);
     this.combatEls.set(u.fid, d);
   },
@@ -1061,7 +995,7 @@ const UI = {
         c.mana = d.querySelector(".unit-mana");
       }
       const key = u.x * 16 + u.y;
-      if (c.pos !== key) {
+      if (c.pos !== key && !window.Arena3D?.ready3d) {
         c.pos = key;
         const p = Hex.point(u.x, u.y);
         d.style.left = p.x + "px";
@@ -1070,6 +1004,13 @@ const UI = {
       }
       const hp = Math.max(0, Math.round((u.hp / u.maxHp) * 200) / 2);
       if (c.hpw !== hp) c.hp.style.width = (c.hpw = hp) + "%";
+      const guard = Math.round(Math.min(1, u.effects.reduce((n, e) => n + (e.type === "shield" && e.t > 0 ? e.value : 0), 0) / u.maxHp) * 100);
+      if (c.sh !== guard || (guard && c.shp !== hp)) {
+        c.shield ??= d.querySelector(".unit-shield");
+        c.sh = guard;
+        c.shp = hp;
+        c.shield.style.cssText = guard ? `width:${guard}%;left:${Math.min(hp, 100 - guard)}%` : "";
+      }
       const mana = u.manaMax ? Math.round((u.mana / u.manaMax) * 50) * 2 : 0;
       if (c.mw !== mana) c.mana.style.width = (c.mw = mana) + "%";
       const flags =
@@ -1096,6 +1037,7 @@ const UI = {
     for (const e of engine.events.splice(0)) this.consumeEvent(e);
     this.drawFx(dt);
     this.updateTimer();
+    this.renderOrder();
     if (this.damageTab && Math.floor(engine.time * 5) !== this.damageTick) {
       this.damageTick = Math.floor(engine.time * 5);
       this.renderDamage(engine);
@@ -1109,94 +1051,6 @@ const UI = {
     if (u.traits?.includes("j10")) return "#a8a2ff";
     if (u.traits?.includes("r6")) return "#f0d982";
     return u.side ? "#eb9d85" : "#a3e0c0";
-  },
-  consumeEvent(e) {
-    window.Characters3D?.event(e);
-    const F = SkillFX,
-      u = e.unit,
-      color = this.color(u),
-      d = u ? this.combatEls.get(u.fid) : null;
-    if (e.type === "spawn") {
-      this.addCombatUnit(u);
-      const p = F.P(u, 30);
-      F.burst(p.x, p.y, color, 12, 120, 0.6, 16, { grow: 1 });
-      return;
-    }
-    if (!u) return;
-    const p = F.P(u, 40);
-    if (e.type === "cast") {
-      if (d) (d.combatCache ??= {}).castUntil = performance.now() + 550;
-      F.banner(u, e.name, heroColor(u.heroId));
-      F.flash(p.x, p.y + 10, 42, heroColor(u.heroId), 0.4);
-      AudioFX.play("cast");
-      return;
-    }
-    if (e.type === "skill") {
-      const recipe = SKILL_RECIPES[e.hero];
-      try {
-        recipe?.(F, e, u, heroColor(e.hero));
-      } catch (error) {
-        console.warn("skill fx", e.hero, error);
-      }
-      return;
-    }
-    if (e.type === "damage" && e.amount >= 2) {
-      // Tiny damage-over-time ticks are merged by the threshold above.
-      const col = e.crit ? "#ffe696" : e.kind === "magic" ? "#8fd8ff" : e.kind === "true" ? "#ffffff" : "#ffb38a";
-      F.text(p.x + (Math.random() - 0.5) * 34, p.y - 30, Math.round(e.amount) + (e.crit ? "!" : ""), col,
-        e.crit ? 20 : e.amount > 400 ? 17 : 14, { pop: e.crit || e.amount > 400 });
-      return;
-    }
-    if (e.type === "heal" && e.amount >= 8) {
-      F.text(p.x + (Math.random() - 0.5) * 30, p.y - 30, "+" + Math.round(e.amount), "#9eeaa7", 13);
-      if (Math.random() < 0.5) F.burst(p.x, p.y + 20, "#9eeaa7", 4, 40, 0.6, 10, { up: 60 });
-      return;
-    }
-    if (e.type === "text") {
-      F.text(p.x, p.y - 34, e.text, "#f1dfa6", 14);
-      return;
-    }
-    if (e.type === "shield") {
-      F.ring(p.x, p.y + 30, 34, "#9cf4ff", 0.4, 3);
-      return;
-    }
-    if (e.type === "attack") {
-      if (d) (d.combatCache ??= {}).attackUntil = performance.now() + 220;
-      const t = e.target, style = HERO_STYLE[u.heroId]?.[1] || (e.ranged ? "orb" : "slash");
-      const col = u.heroId ? heroColor(u.heroId) : color, q = F.P(t, 36);
-      if (e.ranged) {
-        const kind = { arrow: "arrow", bullet: "bullet", card: "card", axe: "axe", shuriken: "shuriken", spin: "spin" }[style] || "orb";
-        F.shot(F.P(u, 44), q, col, 0.28, { kind, size: kind === "orb" ? 7 : 8, trail: F.quality > 0.5,
-          hit: (h) => F.burst(h.x, h.y, col, 3, 80, 0.25, 8) });
-      } else F.arcSlash(q.x, q.y, 26, col, 0.2, { width: 5, start: Math.random() * 2 - 3 });
-      return;
-    }
-    if (e.type === "area") {
-      const c = F.P(e.center, 0);
-      F.ring(c.x, c.y, 55 * (e.radius || 1), heroColor(u.heroId) || color, 0.5, 3);
-      return;
-    }
-    if (e.type === "bolt") {
-      const q = F.P(e.target, 40);
-      if (e.source?.heroId === "Brand")
-        F.shot(p, q, "#ff7a2a", 0.2, { kind: "orb", size: 12, hit: (h) => F.burst(h.x, h.y, "#ff9a3a", 8, 120, 0.4, 12) });
-      else F.lightning(p, q, "#bfe8ff", 0.3);
-      return;
-    }
-    if (e.type === "beam") {
-      // Heroes with a dedicated recipe draw their own beam.
-      if (!SKILL_RECIPES[u.heroId]) F.beam(p, F.P(e.target, 40), color, 8, 0.4);
-      return;
-    }
-    if (e.type === "dash") {
-      F.dash(e.from, u, heroColor(u.heroId) || color, { life: 0.3, width: 10 });
-      return;
-    }
-    if (e.type === "death") {
-      const col = u.side ? "#f39990" : "#84d8d8";
-      F.pillar(p.x, p.y + 40, col, 0.8, 120, 22);
-      F.burst(p.x, p.y, col, 14, 60, 1.1, 12, { up: 90, drag: 1 });
-    }
   },
   drawFx(dt) {
     SkillFX.update(this.ctx, dt, G?.phase === "combat" ? G.speed : 1);

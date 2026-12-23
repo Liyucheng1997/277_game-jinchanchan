@@ -382,6 +382,8 @@ const TypeSafeAI = {
 
   actions() {
     if (!G) return [];
+    if (G.choice?.kind === "portal")
+      return G.choice.options.map((id, slot) => ({ id: `portal:${slot}`, utility: 300 - slot, description: `选择命运之门「${PORTALS[id].name}」：${PORTALS[id].desc}` }));
     if (G.phase === "carousel") {
       return G.carousel.map((choice, slot) => ({ choice, slot })).filter((x) => !x.choice.taken).map(({ choice, slot }) => {
         const h = HEROES[choice.heroId];
@@ -389,6 +391,10 @@ const TypeSafeAI = {
       });
     }
     if (G.phase !== "prep") return [];
+    if (G.choice?.kind === "forge")
+      return G.choice.options.map((id, slot) => ({ id: `forge:${slot}`, utility: 300 - slot, description: `获得成装「${ITEMS[id].name}」：${ITEMS[id].basic}` }));
+    if (G.choice?.kind === "event")
+      return G.choice.options.map((o, slot) => ({ id: `event:${slot}`, utility: 300 - slot, description: `奇遇选项「${o.name}」：${o.desc}`, ok: o.can !== false })).filter((o) => o.ok).map(({ ok, ...o }) => o);
     if (G.choice?.kind === "augment")
       return G.choice.options.map((id, slot) => ({ id: `augment:${slot}`, utility: 300 - slot,
         description: `选择${AUGMENT_TIERS[G.choice.tier]}海克斯强化「${AUGMENTS[id].name}」：${AUGMENTS[id].desc}` }));
@@ -455,8 +461,11 @@ const TypeSafeAI = {
 
   apply(id) {
     const [kind, a, b] = id.split(":");
+    if (kind === "portal") return Rhapsody.pickPortal(Number(a));
     if (kind === "carousel") return Game.chooseCarousel(Number(a));
     if (G.phase !== "prep") return false;
+    if (kind === "forge") return Rhapsody.pickForge(Number(a));
+    if (kind === "event") return Rhapsody.pickEvent(Number(a));
     if (kind === "augment") return Modes.pickAugment(Number(a));
     if (kind === "anomaly") return Modes.applyAnomaly(Number(a), Number(b));
     if (kind === "collect") return Game.collectLoot();

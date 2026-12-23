@@ -1,66 +1,10 @@
 "use strict";
 let G = null;
 const SAVE_KEY = "jcc-rift-v3";
-const AudioFX = {
-  ctx: null,
-  muted: false,
-  voices: new Set(),
-  lastCast: -Infinity,
-  tone(f = 600, d = 0.08, type = "sine", vol = 0.025) {
-    if (this.muted) return;
-    try {
-      this.ctx ??= new (window.AudioContext || window.webkitAudioContext)();
-      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
-      const o = this.ctx.createOscillator(),
-        g = this.ctx.createGain();
-      o.type = type;
-      o.frequency.value = f;
-      g.gain.setValueAtTime(vol, this.ctx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + d);
-      o.connect(g);
-      g.connect(this.ctx.destination);
-      o.start();
-      o.stop(this.ctx.currentTime + d);
-    } catch {}
-  },
-  play(k) {
-    if (this.muted) return;
-    if (k === "cast") {
-      if (performance.now() - this.lastCast < 180) return;
-      this.lastCast = performance.now();
-    }
-    const source = window.JCC_AUDIO?.[k];
-    if (source && typeof Audio !== "undefined") {
-      const voice = new Audio(source);
-      voice.volume = k === "cast" ? 0.15 : 0.45;
-      while (this.voices.size >= 8) {
-        const old = this.voices.values().next().value;
-        old.pause(); this.voices.delete(old);
-      }
-      this.voices.add(voice);
-      voice.onended = () => this.voices.delete(voice);
-      voice.play().catch(() => { this.voices.delete(voice); this.synth(k); });
-      return;
-    }
-    this.synth(k);
-  },
-  synth(k) {
-    // Distinct, quiet cues; these are synthesized, not original game assets.
-    const notes = {
-      buy: [880, 1320], sell: [660, 440], refresh: [330, 495, 660],
-      combine: [523, 659, 784, 1047], cast: [420, 630],
-      win: [523, 659, 784, 1047, 1319], lose: [392, 330, 262],
-      item: [1047, 1319, 1568],
-    }[k] || [600];
-    notes.forEach((f, i) => setTimeout(() => this.tone(f, k === "cast" ? 0.07 : 0.18,
-      k === "sell" || k === "lose" ? "triangle" : "sine", k === "cast" ? 0.007 : 0.018), i * 65));
-  },
-  stop() {
-    for (const voice of this.voices) voice.pause();
-    this.voices.clear();
-    if (this.ctx?.state === "running") this.ctx.suspend().catch(() => {});
-  },
-};
+// The synthesizer lives in audio.js; headless tests run without it.
+const AudioFX = typeof JCCAudio !== "undefined" ? JCCAudio : { muted: false, play() {}, music() {}, stop() {}, setMuted(m) { this.muted = m; } };
+const profile = () => (typeof Profile !== "undefined" ? Profile : null);
+const BATTLE_END_DELAY = 2.4;
 const Game = {
   engine: null,
   acc: 0,
@@ -68,6 +12,12 @@ const Game = {
   raf: null,
   finishing: 0,
   uid: 0,
+  // Active trait counts of the board, including crest / crown augments.
+  traits(units = Object.values(G.board)) {
+    const cnt = traitCounts(units);
+    for (const [t, n] of Object.entries(Modes.traitBonus(G))) if (cnt[t]) cnt[t] += n;
+    return cnt;
+  },
   canManage() {
     return ["prep", "combat"].includes(G?.phase);
   },
@@ -102,7 +52,7 @@ const Game = {
       if (distance <= step) { delete m.target; this.save(); }
     }
     UI.renderMascot();
-    if (G.loot && Math.hypot(m.x - 871, m.y - 449) < 45) this.collectLoot();
+    if (G.loot && Math.hypot(m.x - LOOT_SPOT.x, m.y - LOOT_SPOT.y) < 45) this.collectLoot();
   },
   readStorage(key) {
     try {
@@ -112,9 +62,14 @@ const Game = {
     }
   },
   init() {
-    GameVersions.configure(this.readStorage("jcc-mode"));
+    // v2 introduces the flagship mode: open it once, then remember the choice.
+    const seen = this.readStorage("jcc-v2");
+    GameVersions.configure((seen && this.readStorage("jcc-mode")) || (GameVersions.names.rhapsody ? "rhapsody" : "rift"));
+    try { localStorage.setItem("jcc-v2", "1"); } catch {}
+    AudioFX.setMuted?.(this.readStorage("jcc-muted") === "1");
     UI.init();
     this.load();
+    UI.openHome?.();
     this.last = performance.now();
     this.raf = requestAnimationFrame((t) => this.frame(t));
   },
@@ -135,6 +90,7 @@ const Game = {
     GameVersions.configure(mode);
     try { localStorage.setItem("jcc-mode", mode); } catch {}
     this.load();
+    if (G.phase !== "over" && !UI.home) { G.paused = false; UI.renderPanels(); }
   },
   newGame() {
     this.engine = null;
@@ -146,6 +102,9 @@ const Game = {
       mode: GameVersions.current,
       fortune: { losses: 0, cashouts: 0, lastGold: 0 },
       chosenOffer: -1,
+      luckyOffer: -1,
+      difficulty: profile()?.tier() ?? 3,
+      stats: { rolls: 0, kills: 0, wins: 0, losses: 0, best: 0, bestHero: null, star3: 0 },
       round: 0,
       hp: 100,
       gold: 0,
@@ -185,8 +144,10 @@ const Game = {
     };
     for (const h of Object.values(HEROES)) G.pool[h.id] = POOL_SIZE[h.cost];
     Modes.onNewGame(G);
-    AudioFX.muted = G.muted;
+    AudioFX.setMuted(G.muted);
+    this.battleTraitCounts = {};
     this.openCarousel();
+    UI.newMatch?.();
     UI.render();
   },
   load() {
@@ -202,11 +163,14 @@ const Game = {
         G.maxHp ??= 100;
         G.augments ??= [];
         G.chosenOffer ??= -1;
+        G.luckyOffer ??= -1;
+        G.difficulty ??= 3;
+        G.stats ??= { rolls: 0, kills: 0, wins: 0, losses: 0, best: 0, bestHero: null, star3: 0 };
         this.uid = G.uid || 0;
         G.paused = true;
-        AudioFX.muted = G.muted;
+        AudioFX.setMuted(G.muted);
         UI.render();
-        UI.toast("已恢复上次对局 · 点击继续计时");
+        if (!UI.home) UI.toast("已恢复上次对局 · 点击继续计时");
         return;
       }
     } catch {}
@@ -227,7 +191,8 @@ const Game = {
     if (G && !G.paused && !UI.blocking) {
       this.stepMascot(dt);
       if (G.phase === "prep") {
-        G.prepLeft -= dt;
+        // The flagship mode stops the clock while a choice is on the table.
+        if (!(G.choice && Modes.is("rhapsody"))) G.prepLeft -= dt;
         if (G.prepLeft <= 0) {
           Modes.autoResolve();
           this.autoDeploy();
@@ -235,7 +200,8 @@ const Game = {
         }
         UI.updateTimer();
       } else if (G.phase === "combat" && this.engine) {
-        this.acc += dt * G.speed;
+        this.acc += dt * this.tempo();
+        this.intro = Math.max(0, (this.intro || 0) - dt * G.speed);
         let guard = 0;
         while (this.acc >= 1 / 30 && guard++ < 12 && !this.engine.done) {
           this.engine.step();
@@ -244,16 +210,25 @@ const Game = {
         this.stepBotBattles(3);
         UI.combatFrame(this.engine, dt);
         if (this.engine.done) {
+          if (!this.finishing) UI.battleEnded?.(this.engine);
           this.finishing += dt;
-          if (this.finishing > 1.6) {
+          if (this.finishing > BATTLE_END_DELAY) {
             this.finishing = 0;
             this.finishBattle();
           }
         }
       }
     }
-    window.Characters3D?.frame(dt);
+    UI.tick?.(dt);
+    window.Arena3D?.frame(dt);
     this.raf = requestAnimationFrame((tt) => this.frame(tt));
+  },
+  // Battle clock: aiming an order and the final blow both slow time down.
+  tempo() {
+    if (G.phase !== "combat") return 1;
+    if (this.engine?.done) return this.finishing < 0.7 ? 0.3 : 1;
+    if (this.intro > 0) return 0.0001; // both teams hold while the banner plays
+    return G.speed * (UI.aiming ? 0.22 : 1);
   },
   // Advance background bot duels within a small per-frame time budget.
   stepBotBattles(budgetMs) {
@@ -367,6 +342,7 @@ const Game = {
     if (!free) {
       if (G.freeRolls > 0) G.freeRolls--;
       else G.gold -= cost;
+      if (G.stats) G.stats.rolls++;
       AudioFX.play("refresh");
     }
     G.shop.forEach((id, i) => { if (id) G.pool[id] += G.chosenOffer === i ? 3 : 1; });
@@ -376,9 +352,17 @@ const Game = {
       const i = G.shop.findIndex(id => id && HEROES[id].traits.includes("fortune") && G.pool[id] >= 2);
       if (i >= 0) { G.chosenOffer = i; G.pool[G.shop[i]] -= 2; }
     }
+    G.luckyOffer = -1;
+    if (Modes.is("rhapsody")) Rhapsody.onRoll(free);
+    if (!free) Modes.hook("onRoll");
+    this.shopSerial = (this.shopSerial || 0) + 1;
     UI.render();
     this.save();
     return true;
+  },
+  offerPrice(i) {
+    const id = G.shop[i];
+    return !id || G.luckyOffer === i ? 0 : HEROES[id].cost * (G.chosenOffer === i ? 3 : 1);
   },
   buy(i) {
     if (!this.canManage()) return;
@@ -386,12 +370,13 @@ const Game = {
     if (!id) return;
     const h = HEROES[id],
       chosen = G.chosenOffer === i,
-      price = h.cost * (chosen ? 3 : 1),
+      price = this.offerPrice(i),
       matches = this.refs().filter(
         (r) => r.unit.heroId === id && r.unit.star === (chosen ? 2 : 1),
       );
     if (G.gold < price) {
       UI.toast("金币不足");
+      AudioFX.play("error");
       return;
     }
     if (!G.bench.includes(null) && matches.length < 2) {
@@ -400,6 +385,7 @@ const Game = {
     }
     G.gold -= price;
     G.shop[i] = null;
+    if (G.luckyOffer === i) G.luckyOffer = -1;
     const u = this.unit(id);
     if (chosen) { u.star = 2; u.chosen = "fortune"; G.chosenOffer = -1; }
     if (G.bench.includes(null)) G.bench[G.bench.indexOf(null)] = u;
@@ -431,7 +417,9 @@ const Game = {
       for (const item of equipment) {
         if (!this.equipOn(keep.unit, item, false)) G.items.push(item);
       }
-      AudioFX.play("combine");
+      AudioFX.play(keep.unit.star === 3 ? "star3" : "star2");
+      if (keep.unit.star === 3 && G.stats) G.stats.star3++;
+      UI.starUp?.(keep.unit);
       UI.toast(`${HEROES[id].name} 升至 ${keep.unit.star} 星`);
       this.combine(id);
       return;
@@ -482,6 +470,7 @@ const Game = {
     }
     this.set(src, target || null);
     this.set(dst, u);
+    AudioFX.play("place");
     UI.selected = null;
     this.claimRewards();
     UI.render();
@@ -503,7 +492,11 @@ const Game = {
       if (EMBLEMS[result] && unitTraits(u).includes(EMBLEMS[result]))
         return false;
       u.items[match] = result;
-      if (notify) UI.toast(`合成 ${ITEMS[result].name}`);
+      if (notify) {
+        UI.toast(`合成 ${ITEMS[result].name}`);
+        AudioFX.play("craft");
+        if (typeof Rhapsody !== "undefined") Rhapsody.onCraft();
+      }
       return true;
     }
     if (
@@ -544,7 +537,8 @@ const Game = {
     for (const i of [a, b].sort((x, y) => y - x)) G.items.splice(i, 1);
     G.items.push(recipe);
     UI.selected = null;
-    AudioFX.play("item");
+    AudioFX.play("craft");
+    if (typeof Rhapsody !== "undefined") Rhapsody.onCraft();
     UI.toast(`合成 ${ITEMS[recipe].name}`);
     UI.render();
     this.save();
@@ -560,6 +554,7 @@ const Game = {
       return;
     }
     G.gold -= 4;
+    AudioFX.play("xp");
     this.giveXp(4);
     UI.render();
     this.save();
@@ -570,7 +565,8 @@ const Game = {
     while (G.level < MAX_LEVEL && G.xp >= XP_REQ[G.level]) {
       G.xp -= XP_REQ[G.level];
       G.level++;
-      AudioFX.play("combine");
+      AudioFX.play("levelup");
+      UI.levelUp?.(G.level);
     }
     if (G.level === MAX_LEVEL) G.xp = 0;
   },
@@ -604,11 +600,50 @@ const Game = {
       return { ...u, x, y };
     });
   },
+  // Best fielded team: raw strength plus the traits it would switch on.
   botArmy(bot) {
-    return bot.roster
-      .slice()
-      .sort((a, b) => this.strength(b) - this.strength(a))
-      .slice(0, bot.level);
+    const smart = (G.difficulty ?? 3) >= 1;
+    const key = bot.level + "|" + smart + "|" + bot.roster.map((u) => `${u.uid}:${u.star}:${u.items.length}`).join();
+    if (bot.armyKey === key && bot.armyIds) {
+      const cached = bot.armyIds.map((id) => bot.roster.find((u) => u.uid === id));
+      if (cached.every(Boolean)) return cached;
+    }
+    const pool = bot.roster.slice().sort((a, b) => this.strength(b) - this.strength(a));
+    let team = pool.slice(0, bot.level);
+    if (smart && pool.length > bot.level) {
+      const score = (list) => {
+        const cnt = traitCounts(list), seen = new Set();
+        let base = 0, bonus = 0;
+        for (const u of list) { base += this.strength(u) * (seen.has(u.heroId) ? 0.7 : 1); seen.add(u.heroId); }
+        for (const t in cnt) bonus += tierOf(t, cnt[t]);
+        return base * (1 + bonus * 0.05);
+      };
+      team = [];
+      const left = pool.slice(0, 16);
+      while (team.length < bot.level && left.length) {
+        let best = 0, top = -1;
+        for (let i = 0; i < left.length; i++) { const v = score([...team, left[i]]); if (v > top) { top = v; best = i; } }
+        team.push(left.splice(best, 1)[0]);
+      }
+    }
+    bot.armyKey = key;
+    bot.armyIds = team.map((u) => u.uid);
+    return team;
+  },
+  // Formation for side 1 (rows 0–3): tanks forward, carries tucked in a corner.
+  botSpecs(bot, side = 1) {
+    const team = this.botArmy(bot), used = new Set(), flip = (bot.id + Math.floor(G.round / 2)) % 2;
+    const lane = flip ? [6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6], mid = [3, 2, 4, 1, 5, 0, 6];
+    const tough = (u) => HEROES[u.heroId].hp[u.star - 1] + HEROES[u.heroId].armor * 8;
+    const place = (u, rows, cols) => {
+      for (const y of rows) for (const x of cols) if (!used.has(x + "," + y)) { used.add(x + "," + y); return { x, y }; }
+      return { x: 0, y: 0 };
+    };
+    return team.slice().sort((a, b) => tough(b) - tough(a)).map((u) => {
+      const h = HEROES[u.heroId];
+      const p = h.range > 2 ? place(u, [0, 1, 2, 3], lane) : h.range === 2 ? place(u, [1, 0, 2, 3], mid) : h.traits.includes("j1") ? place(u, [2, 1, 3, 0], lane) : place(u, [3, 2, 1, 0], mid);
+      return { ...u, x: side ? p.x : 6 - p.x, y: side ? p.y : 7 - p.y };
+    });
   },
   strength(u) {
     return (
@@ -624,10 +659,13 @@ const Game = {
       9,
       Math.max(
         bot.level,
-        stageOf(G.round) + 2 + (stepOf(G.round) >= 5 ? 1 : 0),
+        stageOf(G.round) + 2 + (stepOf(G.round) >= [8, 7, 6, 5, 5, 4, 3, 2][G.difficulty ?? 3] ? 1 : 0) - (G.difficulty <= 1 && stageOf(G.round) >= 4 ? 1 : 0),
       ),
     );
-    const budget = Math.min(bot.gold, stageOf(G.round) < 3 ? 12 : 22);
+    const desperate = bot.hp < 35;
+    const eager = [0.4, 0.55, 0.75, 0.9, 1, 1.15, 1.3, 1.5][G.difficulty ?? 3];
+    const budget = Math.min(bot.gold, ((stageOf(G.round) < 3 ? 12 : 22) + (desperate ? 14 : 0)) * eager);
+    const lean = (G.difficulty ?? 3) >= 2 && bot.roster.length ? traitCounts(bot.roster) : {};
     let spent = 0;
     for (let roll = 0; roll < 5 && spent < budget; roll++) {
       if (roll > 0) {
@@ -646,7 +684,7 @@ const Game = {
         if (
           bot.gold >= h.cost &&
           bot.roster.length < bot.level + 9 &&
-          (preferred || needed || bot.roster.length < bot.level)
+          (preferred || needed || bot.roster.length < bot.level || (bot.roster.length < bot.level + 5 && h.traits.some((t) => lean[t] >= 2)))
         ) {
           bot.gold -= h.cost;
           spent += h.cost;
@@ -715,10 +753,12 @@ const Game = {
   },
   chooseCarousel(i) {
     if (G.phase !== "carousel") return;
+    if (G.choice?.kind === "portal") Rhapsody.pickPortal(0);
     const c = G.carousel[i];
     if (!c || c.taken) return;
     c.taken = true;
     c.owner = "你";
+    AudioFX.play("pickup");
     this.putUnit(this.unit(c.heroId, [c.item]));
     for (const bot of G.bots.filter(
       (b) => b.hp > 0 && !G.carouselAhead.includes(b.id),
@@ -760,9 +800,9 @@ const Game = {
     this.save();
   },
   preview() {
-    if (roundType(G.round) === "pve") return creepWave(G.round);
+    if (roundType(G.round) === "pve") return Modes.wave(G.round);
     const bot = G.bots.find((b) => b.id === G.opponent);
-    return bot ? this.botArmy(bot) : [];
+    return bot ? this.botSpecs(bot) : [];
   },
   startBattle() {
     if (G.phase !== "prep") return;
@@ -772,15 +812,17 @@ const Game = {
     G.paused = false;
     this.save();
     G.phase = "combat";
+    AudioFX.play("battle");
     UI.selected = null;
     UI.hideTip();
     const foe = roundType(G.round) === "pvp" ? G.bots.find((b) => b.id === G.opponent) : null;
     this.engine = new CombatEngine(this.boardSpecs(), this.preview(), {
       mods: [Modes.combatMods(-1), Modes.combatMods(foe)],
     });
-    this.battleTraitCounts = traitCounts(Object.values(G.board));
+    this.battleTraitCounts = this.traits();
     this.acc = 0;
     this.finishing = 0;
+    this.intro = 0.9;
     G.lastOpponent = G.opponent;
     this.aiResults = [];
     if (roundType(G.round) === "pvp") {
@@ -791,7 +833,7 @@ const Game = {
         const a = bots.pop(),
           b = bots.pop();
         // Bot duels are simulated a slice per frame instead of all at once.
-        const engine = new CombatEngine(this.botArmy(a), this.botArmy(b), {
+        const engine = new CombatEngine(this.botSpecs(a, 0), this.botSpecs(b), {
           visual: false,
           mods: [Modes.combatMods(a), Modes.combatMods(b)],
         });
@@ -801,7 +843,7 @@ const Game = {
         const a = bots[0],
           b = G.bots.find((b) => b.id === G.opponent);
         if (b) {
-          const engine = new CombatEngine(this.botArmy(a), this.botArmy(b), {
+          const engine = new CombatEngine(this.botSpecs(a, 0), this.botSpecs(b), {
             visual: false,
             mods: [Modes.combatMods(a), Modes.combatMods(b)],
           });
@@ -838,7 +880,9 @@ const Game = {
       win = res.winner === 0,
       pvp = roundType(G.round) === "pvp";
     const enemy = G.bots.find((b) => b.id === G.opponent);
-    const damage = this.playerDamage(res);
+    let damage = this.playerDamage(res);
+    if (Modes.is("rhapsody") && G.tactician === "pebble" && !win) damage = Math.max(1, damage - 2);
+    const hpBefore = G.hp;
     const fortuneMessage = pvp ? this.settleFortune(win, this.battleTraitCounts?.fortune || 0) : "";
     G.lastDamage = engine.units
       .filter((u) => u.side === 0 && u.heroId)
@@ -896,6 +940,14 @@ const Game = {
         };
       }
     }
+    if (G.stats) {
+      G.stats.kills += engine.units.filter((u) => u.side === 1 && !u.alive).length;
+      if (pvp) G.stats[win ? "wins" : "losses"]++;
+      const top = G.lastDamage[0];
+      if (top && top.damage > G.stats.best) { G.stats.best = top.damage; G.stats.bestHero = top.heroId; }
+    }
+    let notes = Modes.is("rhapsody") ? Rhapsody.afterBattle({ win, pvp, engine, enemy }) : "";
+    if (pvp) Modes.hook(win ? "onWin" : "onLose");
     // Crowns each roll 10% for 1 gold under their own condition.
     const crownGold = engine.units
       .filter((u) => u.side === 0 && u.heroId)
@@ -939,12 +991,12 @@ const Game = {
         b.roster.forEach((u) => this.returnUnit(u));
         b.roster = [];
       } else if (b.hp > 0) {
-        b.gold += 5 + (Modes.is("hyper") ? 0 : Math.min(5, Math.floor(b.gold / 10)));
+        b.gold += 5 + [-2, -1, 0, 0, 1, 2, 3, 4][G.difficulty ?? 3] + (Modes.is("hyper") ? 0 : Math.min(5, Math.floor(b.gold / 10)));
         if (!pvp) {
           const carry = this.botArmy(b).sort(
             (a, b) => HEROES[b.heroId].range - HEROES[a.heroId].range,
           )[0];
-          if (carry && carry.items.length < 3)
+          if (carry && carry.items.length < 3 && Math.random() < [0.3, 0.45, 0.65, 0.85, 1, 1, 1, 1][G.difficulty ?? 3])
             carry.items.push(
               rand(
                 Object.keys(ITEMS).filter(
@@ -958,15 +1010,17 @@ const Game = {
         }
       }
     }
-    AudioFX.play(win ? "win" : "lose");
     const pirateReward = pvp && tierOf("r8", this.battleTraitCounts.r8 || 0)
       ? " · 获得豪侠宝箱" : "";
-    UI.toast((win ? "战斗胜利" : `战斗失利 · 生命 -${damage}`) + pirateReward + fortuneMessage);
+    UI.toast((win ? "战斗胜利" : `战斗失利 · 生命 -${hpBefore - G.hp}`) + pirateReward + fortuneMessage + notes);
+    if (pvp) UI.botReact?.(enemy, win);
     if (G.hp <= 0 || G.bots.every((b) => b.hp <= 0)) {
       // Settle pending loot before the final screen disables movement.
       if (G.loot) this.collectLoot();
       G.phase = "over";
       G.rank = G.hp > 0 ? 1 : 1 + G.bots.filter((b) => b.hp > 0).length;
+      G.result = profile()?.finish(G) || null;
+      AudioFX.play(G.rank <= 4 ? "victory" : "defeat");
       UI.render();
       this.save();
       return;
@@ -982,7 +1036,7 @@ const Game = {
     G.gold += loot.gold;
     G.items.push(...loot.items);
     G.loot = null;
-    AudioFX.play("item");
+    AudioFX.play("chest");
     const contents = [`${loot.gold} 金币`, ...loot.items.map((i) => ITEMS[i].name)].join(" · ");
     UI.toast(loot.pirateChests
       ? `开启豪侠宝箱 ×${loot.pirateChests} · ${contents}${!loot.gold && !loot.items.length ? "（空箱）" : ""}`
@@ -997,8 +1051,7 @@ const Game = {
   },
   toggleMute() {
     G.muted = !G.muted;
-    AudioFX.muted = G.muted;
-    if (G.muted) AudioFX.stop();
+    AudioFX.setMuted(G.muted);
     try {
       localStorage.setItem("jcc-muted", G.muted ? "1" : "0");
     } catch {}
