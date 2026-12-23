@@ -8,8 +8,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const browser = await chromium.launch({channel:'msedge',headless:true});
   try {
     const page = await browser.newPage({viewport:{width:1600,height:900}});
-    const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.goto(pathToFileURL(process.cwd()+'/index.html').href);
+    page.setDefaultTimeout(5000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(pathToFileURL(process.cwd()+'/index.html').href+'?play');
+    await page.locator('.choice-card').first().click();
     await page.locator('#btnVersion').click();
     await page.screenshot({path:'tmp/version-selector.png'});
     await page.locator('[data-version="fortune"]').click();
@@ -46,7 +47,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await page.evaluate(()=>Game.engine),null);
     for(const width of [1280,1920]){
       await page.setViewportSize({width,height:width*9/16});
-      await page.locator('#btnVersion').click();
+    await page.locator('#btnVersion').click();
       assert.ok(await page.locator('[data-version="fortune"]').isVisible());
       await page.locator('#closeDialog').click();
     }

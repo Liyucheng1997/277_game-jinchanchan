@@ -6,7 +6,7 @@ const MODE_INFO = {
   hextech: {
     name: "海克斯强化", kicker: "HEXTECH · 海克斯", tagline: "三次强化，改写对局",
     desc: "2-1、3-2、4-2 三选一海克斯强化（白银 / 黄金 / 棱彩），每次可免费重随一次。经济、装备、战斗全方位加成，电脑同样会获得强化。",
-    features: "22 种强化 · 三档稀有度 · 重随一次",
+    features: "40+ 强化 · 三档稀有度 · 重随一次",
   },
   hyper: {
     name: "狂暴模式", kicker: "HYPER ROLL · 狂暴", tagline: "20 血 · 20 秒 · 1 块刷新",
@@ -106,7 +106,7 @@ const Modes = {
     return 100;
   },
   interestCap() {
-    return this.is("hyper") ? 0 : G?.interestCap || 5;
+    return this.is("hyper") ? 0 : (G?.interestCap || 5) + (this.is("rhapsody") && G?.tactician === "frost" ? 1 : 0);
   },
   interest(gold) {
     return Math.min(this.interestCap(), Math.floor(Math.max(0, gold) / 10));
@@ -132,6 +132,7 @@ const Modes = {
       if (g.galaxy === "armoryStart") g.items.push(...this.randomComponents(3));
     }
     if (this.is("hyper")) g.level = 1;
+    if (this.is("rhapsody")) Rhapsody.onNewGame(g);
     g.hp = g.maxHp;
     for (const b of g.bots) {
       b.hp = g.maxHp;
@@ -141,7 +142,16 @@ const Modes = {
   onPrepare() {
     if (!G) return;
     const free = (G.freeRollsPerRound || 0) + (this.is("galaxy") && G.galaxy === "trade" ? 1 : 0);
-    G.freeRolls = free;
+    G.freeRolls = free + (G.extraRolls || 0);
+    G.extraRolls = 0;
+    if (G.bonusXp && this.canBuyXp()) Game.giveXp(G.bonusXp);
+    if (G.egg > 0 && --G.egg === 0) {
+      G.gold += 30;
+      this.giveCompleted(2);
+      UI.toast("黄金龙蛋孵化了！30 金币与 2 件成装");
+      AudioFX.play("chest");
+    }
+    if (this.is("rhapsody")) Rhapsody.onPrepare();
     if (this.is("hyper")) {
       const level = this.hyperLevel(G.round);
       if (level > G.level) {
@@ -165,6 +175,7 @@ const Modes = {
   // Called when the prep timer runs out, or before readying up.
   autoResolve() {
     if (!G?.choice) return;
+    if (this.is("rhapsody")) return Rhapsody.resolveAll();
     if (G.choice.kind === "augment") this.pickAugment(0);
     else if (G.choice.kind === "anomaly") {
       const target = this.anomalyTargets()[0];
@@ -174,11 +185,26 @@ const Modes = {
   },
 
   // ---------- Hextech ----------
+  augmentPool(tier) {
+    return Object.keys(AUGMENTS).filter((id) => {
+      const a = AUGMENTS[id];
+      return a.tier === tier && !a.trait && (!a.only || this.is(a.only));
+    });
+  },
+  // In the flagship mode one slot leans towards a trait the board already uses.
+  traitOption(tier, options) {
+    if (!this.is("rhapsody") || tier < 2 || Math.random() < 0.3) return options;
+    const counts = traitCounts(Game.refs().map((r) => r.unit));
+    const mine = Object.keys(counts).filter((t) => counts[t] >= 2 && AUGMENTS["crest_" + t]).sort((a, b) => counts[b] - counts[a]).slice(0, 4);
+    const id = (tier === 2 ? "crest_" : "crown_") + rand(mine);
+    if (AUGMENTS[id] && !G.augments.includes(id)) options[Math.floor(Math.random() * options.length)] = id;
+    return options;
+  },
   offerAugments(tier) {
     tier ??= this.rollTier();
     const owned = new Set(G.augments);
-    const pool = Object.keys(AUGMENTS).filter((id) => AUGMENTS[id].tier === tier && !owned.has(id));
-    G.choice = { kind: "augment", tier, options: this.sample(pool, 3), rerolls: G.choice?.kind === "augment" ? G.choice.rerolls : 1 };
+    const pool = this.augmentPool(tier).filter((id) => !owned.has(id));
+    G.choice = { kind: "augment", tier, options: this.traitOption(tier, this.sample(pool, 3)), rerolls: G.choice?.kind === "augment" ? G.choice.rerolls : 1 };
   },
   rollTier() {
     const r = Math.random();
@@ -190,8 +216,8 @@ const Modes = {
     if (c?.kind !== "augment" || c.rerolls <= 0) return false;
     c.rerolls--;
     const owned = new Set([...G.augments, ...c.options]);
-    const pool = Object.keys(AUGMENTS).filter((id) => AUGMENTS[id].tier === c.tier && !owned.has(id));
-    c.options = this.sample(pool.length >= 3 ? pool : Object.keys(AUGMENTS).filter((id) => AUGMENTS[id].tier === c.tier), 3);
+    const all = this.augmentPool(c.tier), pool = all.filter((id) => !owned.has(id));
+    c.options = this.traitOption(c.tier, this.sample(pool.length >= 3 ? pool : all, 3));
     UI.render();
     Game.save();
     return true;
@@ -201,10 +227,10 @@ const Modes = {
     if (c?.kind !== "augment" || !["prep", "combat"].includes(G.phase)) return false;
     const id = c.options[i];
     if (!AUGMENTS[id]) return false;
-    G.choice = null;
+    this.advance();
     G.augments.push(id);
     AUGMENTS[id].now?.(G);
-    AudioFX.play("combine");
+    AudioFX.play("pick");
     UI.toast(`获得海克斯强化 · ${AUGMENTS[id].name}`);
     Game.claimRewards();
     UI.render();
@@ -212,7 +238,7 @@ const Modes = {
     return true;
   },
   botAugment(bot, tier) {
-    const combat = Object.keys(AUGMENTS).filter((id) => AUGMENTS[id].tier === tier && (AUGMENTS[id].combat || AUGMENTS[id].foe));
+    const combat = this.augmentPool(tier).filter((id) => ["combat", "foe", "flag", "team"].some((k) => AUGMENTS[id][k]));
     const pick = rand(combat.filter((id) => !bot.augments?.includes(id))) || rand(combat);
     bot.augments = [...(bot.augments || []), pick];
   },
@@ -234,8 +260,8 @@ const Modes = {
     if (!ANOMALIES[id] || !ref || ref.unit.anomaly) return false;
     ref.unit.anomaly = id;
     G.anomalies = (G.anomalies || 0) + 1;
-    G.choice = null;
-    AudioFX.play("combine");
+    this.advance();
+    AudioFX.play("pick");
     UI.toast(`${HEROES[ref.unit.heroId].name} 注入异变 · ${ANOMALIES[id].name}`);
     UI.render();
     Game.save();
@@ -273,7 +299,30 @@ const Modes = {
 
   // Combat modifiers for one side: player (-1) or a bot object.
   combatMods(owner) {
-    return { augments: owner === -1 ? G.augments || [] : owner?.augments || [], galaxy: this.is("galaxy") ? G.galaxy : null };
+    const src = owner === -1 ? G : owner;
+    return { augments: src?.augments || [], galaxy: this.is("galaxy") ? G.galaxy : null, flags: this.flags(src), hp: src?.hp ?? 100, stage: stageOf(G.round),
+      ...(this.is("rhapsody") ? Rhapsody.mods(owner) : {}) };
+  },
+  flags(src) {
+    const out = {};
+    for (const id of src?.augments || []) if (AUGMENTS[id]?.flag) out[AUGMENTS[id].flag] = true;
+    return out;
+  },
+  traitBonus(src) {
+    const out = {};
+    for (const id of src?.augments || []) if (AUGMENTS[id]?.trait) out[AUGMENTS[id].trait] = (out[AUGMENTS[id].trait] || 0) + AUGMENTS[id].bonus;
+    return out;
+  },
+  // Economy augments react to rerolls, wins and losses in every mode.
+  hook(name) {
+    for (const id of G.augments || []) AUGMENTS[id]?.[name]?.(G);
+  },
+  advance() {
+    G.choice = G.queue?.shift() || null;
+    if (G.choice) UI.choiceOpened?.();
+  },
+  wave(r) {
+    return (this.is("rhapsody") && Rhapsody.wave(r)) || creepWave(r);
   },
 
   // ---------- presentation ----------
@@ -286,6 +335,12 @@ const Modes = {
       const next = AUGMENT_ROUNDS.find((r) => r > G.round || (r === G.round && G.choice));
       body = (G.augments || []).map((id) => `<span class="aug-chip t${AUGMENTS[id].tier}" title="${esc(AUGMENTS[id].desc)}">${AUGMENTS[id].name}</span>`).join("") ||
         '<span class="mode-muted">尚未获得强化</span>';
+      body += `<span class="mode-foot">${next !== undefined ? `下次强化：${roundName(next)}` : "强化已全部获得"} · 点击查看</span>`;
+    } else if (mode === "rhapsody") {
+      const p = PORTALS[G.portal];
+      body = (p ? `<span class="aug-chip gate" title="${esc(p.desc)}">${p.glyph} ${p.name}</span>` : "") +
+        (G.augments || []).map((id) => `<span class="aug-chip t${AUGMENTS[id].tier}" title="${esc(AUGMENTS[id].desc)}">${AUGMENTS[id].name}</span>`).join("");
+      const next = AUGMENT_ROUNDS.find((r) => r > G.round);
       body += `<span class="mode-foot">${next !== undefined ? `下次强化：${roundName(next)}` : "强化已全部获得"} · 点击查看</span>`;
     } else if (mode === "hyper") {
       body = `<span>自动等级 ${G.level} · 刷新 ◉ 1</span><span class="mode-foot">无利息 · 无连胜 · 备战 20 秒</span>`;
@@ -301,8 +356,16 @@ const Modes = {
   },
   guideHtml() {
     const mode = GameVersions.current;
+    if (mode === "rhapsody") {
+      const T = TACTICIANS[G.tactician], p = PORTALS[G.portal], stage = stageOf(G.round);
+      return `<div class="mode-guide"><p>${MODE_INFO.rhapsody.desc}</p>
+        <h3>本局规则</h3><div class="aug-list">${p ? `<div class="aug-card t2 owned"><b>${p.glyph} ${p.name}</b><span>${p.desc}</span></div>` : ""}<div class="aug-card t3 owned"><b>${T.glyph} 号令 · ${T.order.name}</b><span>${tacticianText(T.order.desc, stage)}（战斗中按 R 或点左下角，每场 1 次；第 16 秒仍未使用会自动释放）</span></div><div class="aug-card t1 owned"><b>${T.glyph} 天赋 · ${T.gift.name}</b><span>${T.gift.desc}</span></div>${(G.augments || []).map((id) => `<div class="aug-card t${AUGMENTS[id].tier} owned"><b>${AUGMENTS[id].name}</b><span>${AUGMENTS[id].desc}</span></div>`).join("")}</div>
+        <h3>元素地脉</h3><p>从第 2 阶段起，你的棋盘会亮起地脉格，每个阶段换位。开战时站在上面的英雄获得加成。</p><div class="aug-list">${Object.values(LEYS).map((l) => `<div class="aug-card t1"><b style="color:${l.color}">${l.name}</b><span>${l.desc}</span></div>`).join("")}</div>
+        <h3>日程</h3><p>2-1、3-2、4-2 海克斯强化 · 2-5、4-5、5-2、6-2 奇遇 · 3-5 英雄异变 · 3-1 起每阶段首回合开启首领宝藏 · 每阶段一项悬赏。</p>
+        <h3>命运之门</h3><div class="aug-list">${Object.entries(PORTALS).map(([id, x]) => `<div class="aug-card t2 ${G.portal === id ? "owned" : ""}"><b>${x.glyph} ${x.name}</b><span>${x.desc}</span></div>`).join("")}</div></div>`;
+    }
     if (mode === "hextech")
-      return `<div class="mode-guide"><p>${MODE_INFO.hextech.desc}</p>${[1, 2, 3].map((t) => `<h3>${AUGMENT_TIERS[t]}强化</h3><div class="aug-list">${Object.values(AUGMENTS).filter((a) => a.tier === t).map((a) => `<div class="aug-card t${t} ${G.augments?.includes(Object.keys(AUGMENTS).find((k) => AUGMENTS[k] === a)) ? "owned" : ""}"><b>${a.name}</b><span>${a.desc}</span></div>`).join("")}</div>`).join("")}</div>`;
+      return `<div class="mode-guide"><p>${MODE_INFO.hextech.desc}</p>${[1, 2, 3].map((t) => `<h3>${AUGMENT_TIERS[t]}强化</h3><div class="aug-list">${Object.values(AUGMENTS).filter((a) => a.tier === t && !a.trait && !a.only).map((a) => `<div class="aug-card t${t} ${G.augments?.includes(Object.keys(AUGMENTS).find((k) => AUGMENTS[k] === a)) ? "owned" : ""}"><b>${a.name}</b><span>${a.desc}</span></div>`).join("")}</div>`).join("")}</div>`;
     if (mode === "galaxy")
       return `<div class="mode-guide"><p>${MODE_INFO.galaxy.desc}</p><div class="aug-list">${Object.entries(GALAXIES).map(([id, g]) => `<div class="aug-card t2 ${G.galaxy === id ? "owned" : ""}"><b>${g.name}${G.galaxy === id ? " · 本局" : ""}</b><span>${g.desc}</span></div>`).join("")}</div></div>`;
     if (mode === "anomaly")

@@ -8,6 +8,6 @@ function visit(dir){for(const entry of fs.readdirSync(dir,{withFileTypes:true}))
 }}
 visit('assets/models');fs.writeFileSync('assets/models/hashes.json',JSON.stringify(hashes,null,2)+'\n');
 require('../tmp/3d/node_modules/esbuild').buildSync({
-  entryPoints:['js/characters3d.js'], bundle:true, minify:true, format:'iife',
-  outfile:'js/vendor/characters3d.bundle.js', legalComments:'eof', target:'es2020'
+  entryPoints:['js/arena3d/main.mjs'], bundle:true, minify:true, format:'iife',
+  outfile:'js/vendor/arena3d.bundle.js', legalComments:'eof', target:'es2020'
 });

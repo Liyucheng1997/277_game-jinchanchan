@@ -13,6 +13,7 @@ class CombatEngine {
     this.damage = {};
     this.visual = options.visual !== false;
     this.mods = options.mods || [];
+    this.orders = this.mods.some((m) => m?.order) ? [0, 1].map((i) => (this.mods[i]?.order ? { ...this.mods[i].order } : null)) : null;
     this.addTeam(a, 0);
     this.addTeam(b, 1);
     this.applyTraits(0);
@@ -261,6 +262,7 @@ class CombatEngine {
   applyTraits(side) {
     const team = this.alive(side),
       cnt = traitCounts(team);
+    for (const [t, n] of Object.entries(this.mods[side]?.bonus || {})) if (cnt[t]) cnt[t] += n;
     const tier = (t) => tierOf(t, cnt[t] || 0);
     for (const u of team) {
       u.tiers = {};
@@ -334,11 +336,22 @@ class CombatEngine {
     if (typeof AUGMENTS !== "undefined")
       for (const id of mod.augments || []) {
         const aug = AUGMENTS[id];
-        if (aug?.combat) team.forEach((u) => aug.combat(u, this));
+        if (aug?.combat) team.forEach((u) => aug.combat(u, this, mod));
+        aug?.team?.(team, this);
         if (aug?.foe) foes.forEach((u) => aug.foe(u, this));
       }
     if (typeof GALAXIES !== "undefined" && GALAXIES[mod.galaxy]?.combat)
       team.forEach((u) => GALAXIES[mod.galaxy].combat(u, this));
+    if (mod.titan) team.forEach((u) => { u.maxHp *= 1.15; u.hp *= 1.15; });
+    if (typeof LEYS !== "undefined") {
+      if (mod.ley) for (const u of team) LEYS[mod.ley[Hex.key(u)]]?.apply(u, mod.leyPower || 1);
+      // Bots are assumed to hold their own ley lines with their best pieces.
+      else if (mod.leyCount) {
+        const kinds = Object.keys(LEYS);
+        team.slice().sort((a, b) => b.maxHp * b.atk - a.maxHp * a.atk).slice(0, mod.leyCount)
+          .forEach((u, i) => LEYS[kinds[(i * 2 + team.length) % kinds.length]].apply(u, mod.leyPower || 1));
+      }
+    }
     if (typeof ANOMALIES === "undefined") return;
     for (const u of team) {
       if (!u.anomaly) continue;
@@ -404,13 +417,13 @@ class CombatEngine {
   line(u, t, width = 0.65) {
     // Delayed casts may resolve after their selected target has died.
     if (!t) return [];
-    const a = Hex.point(u.x, u.y),
-      b = Hex.point(t.x, t.y),
+    const a = Hex.flat(u.x, u.y),
+      b = Hex.flat(t.x, t.y),
       dx = b.x - a.x,
       dy = (b.y - a.y) * 1.8,
       len = Math.hypot(dx, dy) || 1;
     return this.enemies(u).filter((o) => {
-      const c = Hex.point(o.x, o.y),
+      const c = Hex.flat(o.x, o.y),
         x = c.x - a.x,
         y = (c.y - a.y) * 1.8;
       return (
@@ -557,6 +570,10 @@ class CombatEngine {
       this.shield(t, t.maxHp * (t.items.includes("2006") ? 0.25 : 0.2));
       if (t.items.includes("2023")) t.mana += 15;
     }
+    if (t.hp > 0 && t.hp < t.maxHp * 0.14 && this.mods[src.side]?.flags?.reaper && t.side !== src.side) {
+      t.hp = 0;
+      this.emit("text", { unit: t, text: "处决" });
+    }
     if (t.hp <= 0) this.kill(t, src);
     if (crit && src.items.includes("2042")) {
       // Stacks restart once the 5-second buff has lapsed.
@@ -575,7 +592,27 @@ class CombatEngine {
     t.hp = 0;
     t.alive = false;
     this.aliveCache = null;
-    this.emit("death", { unit: t });
+    this.emit("death", { unit: t, source: src });
+    const flags = this.mods[t.side]?.flags;
+    if (flags?.parting && t.heroId) {
+      this.emit("area", { unit: t, center: { x: t.x, y: t.y }, radius: 1 });
+      this.near(t, this.alive(1 - t.side), 1).forEach((o) => this.damageTo(t, o, t.maxHp * 0.25, "magic", { secondary: true }));
+    }
+    if (flags?.angel && t.heroId && !t.clone && !this.angelUsed?.[t.side]) {
+      (this.angelUsed ??= {})[t.side] = true;
+      const spec = { ...t, items: [], effects: [], mult: 1 };
+      this.reviving = (this.reviving || 0) + 1;
+      this.schedule(1.5, () => {
+        this.reviving--;
+        const p = this.freeNear(t);
+        if (!p) return;
+        // A fresh body: stats carry over, the fallen piece stays fallen.
+        const back = { ...spec, ...p, fid: ++this.serial, items: t.items, alive: true, hp: t.maxHp * 0.5, mana: 0, cd: 0.5, moveCd: 0, target: null, damage: 0, healing: 0, revived: true };
+        this.addUnit(back);
+        this.emit("spawn", { unit: back });
+        this.emit("text", { unit: back, text: "守护天使" });
+      });
+    }
     if (t.creepId === "krug")
       this.allies(t)
         .filter((u) => u.creepId === "krug")
@@ -680,6 +717,15 @@ class CombatEngine {
       ) {
         u.stacks.wild = (u.stacks.wild || 0) + 1;
         u.asBonus += 0.1;
+      }
+      if (this.mods[u.side]?.flags?.storm && this.rng() < 0.18) {
+        const n = 45 + 30 * (this.mods[u.side].stage || 1);
+        let last = t;
+        for (const o of this.enemies(u).sort((a, b) => Hex.distance(a, t) - Hex.distance(b, t)).slice(0, 3)) {
+          this.emit("bolt", { unit: last === t ? u : last, target: o, source: u });
+          this.damageTo(u, o, n, "magic", { secondary: true });
+          last = o;
+        }
       }
       if (u.items.includes("2012")) this.titan(u);
       if (u.anomaly === "berserk") u.asBonus += 0.05;
@@ -1264,6 +1310,7 @@ class CombatEngine {
     const due = this.pending.filter((t) => t.at <= this.time);
     this.pending = this.pending.filter((t) => t.at > this.time);
     due.forEach((t) => t.fn());
+    if (this.orders) Orders.step(this);
     for (const u of this.alive()) {
       for (const e of [...u.effects]) {
         e.t -= dt;
@@ -1380,7 +1427,8 @@ class CombatEngine {
     }
     const a = this.alive(0),
       b = this.alive(1);
-    if (!a.length || !b.length || this.time >= 60) {
+    // A pending revival keeps the fight open even if a side is briefly empty.
+    if (((!a.length || !b.length) && !this.reviving) || this.time >= 60) {
       this.done = true;
       this.result = {
         winner: a.length && !b.length ? 0 : b.length && !a.length ? 1 : -1,

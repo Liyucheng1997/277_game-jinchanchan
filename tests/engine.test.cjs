@@ -238,8 +238,8 @@ test('craft preview does not consume items and works in combat; bench remains ed
 
 test('little legend moves gradually, picks up nearby loot once and clamps to arena', () => {
  run(`{
- Game.newGame();G.phase='prep';G.mascot={x:202,y:497};G.loot={gold:4,items:['1002']};const gold=G.gold;
- Game.moveMascot(871,449);Game.stepMascot(.1);if(G.mascot.x<=202||G.gold!==gold)throw Error('movement or premature pickup');
+ Game.newGame();G.phase='prep';G.mascot={x:LOOT_SPOT.x-669,y:497};G.loot={gold:4,items:['1002']};const gold=G.gold;
+ Game.moveMascot(LOOT_SPOT.x,LOOT_SPOT.y);Game.stepMascot(.1);if(G.mascot.x<=LOOT_SPOT.x-669||G.gold!==gold)throw Error('movement or premature pickup');
  for(let i=0;i<40;i++)Game.stepMascot(.1);
  if(G.loot||G.gold!==gold+4||!G.items.includes('1002'))throw Error('pickup failed');
  Game.stepMascot(1);if(G.gold!==gold+4)throw Error('duplicate loot');

@@ -82,6 +82,46 @@ const COST_COLORS = [
   "#c086ec",
   "#e5bc63",
 ];
+// One camera shared by the WebGL arena and every DOM / canvas overlay, so the
+// clickable board, health bars and damage numbers always line up with the 3D.
+const View = {
+  W: 1600, H: 900, FOV: 28, HEX: 1.78,
+  cam: [0, 26, 25.2], look: [0, 0, 2.3],
+  BENCH_Z: 7.75, BENCH_STEP: 1.72,
+  world(x, y) {
+    return { x: (x - 3 + (y & 1 ? 0.25 : -0.25)) * this.HEX, z: (y - 3.5) * this.HEX * 0.866 };
+  },
+  bench(i) {
+    return { x: (i - 4) * this.BENCH_STEP, z: this.BENCH_Z };
+  },
+  // World → virtual 1600×900 pixels; `s` is pixels per world unit at that depth.
+  project(x, y, z) {
+    const [, cy, cz] = this.cam, dy = cy - this.look[1], dz = cz - this.look[2], d = Math.hypot(dy, dz),
+      S = this.H / 2 / Math.tan((this.FOV * Math.PI) / 360),
+      vy = y - cy, vz = z - cz,
+      depth = (-vy * dy - vz * dz) / d, up = (vy * dz - vz * dy) / d;
+    return { x: this.W / 2 + (x / depth) * S, y: this.H / 2 - (up / depth) * S, s: S / depth };
+  },
+  // Virtual pixels → point on the plane at height `h`.
+  ground(px, py, h = 0) {
+    const [, cy, cz] = this.cam, dy = cy - this.look[1], dz = cz - this.look[2], d = Math.hypot(dy, dz),
+      S = this.H / 2 / Math.tan((this.FOV * Math.PI) / 360),
+      a = (px - this.W / 2) / S, b = (this.H / 2 - py) / S,
+      ry = (-dy + b * dz) / d, rz = (-dz - b * dy) / d, t = (h - cy) / ry;
+    return { x: a * t, z: cz + rz * t };
+  },
+  // The little legend walks in the original arena's coordinate space, which
+  // saved games and pick-up rules rely on.
+  legacy(mx, my) {
+    const row = (my - 178) / 40, step = (470 + row * 15) / 7;
+    return { x: ((mx - 625) / step) * this.HEX, z: (row - 3.5) * this.HEX * 0.866 };
+  },
+  toLegacy(x, z) {
+    const row = z / (this.HEX * 0.866) + 3.5, step = (470 + row * 15) / 7;
+    return { x: 625 + (x / this.HEX) * step, y: 178 + row * 40 };
+  },
+};
+const LOOT_SPOT = { x: 1075, y: 425 };
 const Hex = {
   cube(x, y) {
     const q = x - (y - (y & 1)) / 2;
@@ -118,7 +158,13 @@ const Hex = {
       .map(([x, y]) => ({ x: p.x + x, y: p.y + y }))
       .filter((p) => p.x >= 0 && p.x < 7 && p.y >= 0 && p.y < 8);
   },
+  // Screen position of a cell centre (virtual 1600×900 pixels).
   point(x, y) {
+    const w = View.world(x, y);
+    return View.project(w.x, 0, w.z);
+  },
+  // Fixed board metric used by line-shaped skills; independent of the camera.
+  flat(x, y) {
     const width = 470 + y * 15;
     return {
       x: 625 + ((x - 3 + (y & 1 ? 0.25 : -0.25)) * width) / 7,
@@ -346,6 +392,7 @@ function creepWave(r) {
     star: 1,
     mult: s > 6 ? 1 + (s - 6) * 0.4 : 1,
     items: [],
+    ...(["dragon", "herald"].includes(id) ? { x: 3, y: 1 } : {}),
   }));
 }
 const BOT_NAMES = [
